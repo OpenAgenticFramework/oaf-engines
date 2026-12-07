@@ -108,7 +108,7 @@ Run these from the repository root. CI runs the same ones.
 
 | What | Command |
 |---|---|
-| Setup | `uv sync` (needs SSH access to `oaf-kernel`; see Dependencies) |
+| Setup | `uv sync` (fetches `oaf-kernel` over https; no key needed) |
 | Lint | `uv run ruff check .` and `uv run ruff format --check .` |
 | Typecheck | `uv run mypy src` |
 | Unit and conformance tests | `uv run pytest -q` (conformance skips exactly 2, `real_only` once per engine, run in the integration stack, and deselects exactly 10 — engine A's, each with its reason in `ENGINE_A_DEFERRED`, `tests/conformance/conftest.py`; the minimal engine defers none since) |
@@ -116,7 +116,7 @@ Run these from the repository root. CI runs the same ones.
 | Live engine A tests (on demand, a machine with enough memory, tenant test key) | `OAF_LIVE_KEY=… OAF_LIVE_MODEL=… PATH=<dir with the image's CLI>:$PATH uv run pytest tests/engine_a/test_live.py -v -s` (not collected without the key) |
 | Real CLI against a stub provider (a machine with enough memory, no key) | `OAF_REAL_CLI=1 PATH=<dir with the image's CLI>:$PATH uv run pytest tests/engine_a/test_real_cli.py -v` (copy the binary out of the built image with `docker cp`) |
 | Measurements (on demand, a machine with enough memory) | `uv run python measurements/engine_a_resume.py`, `uv run python measurements/engine_a_events.py` |
-| Build an image | `DOCKER_BUILDKIT=1 docker build --ssh default -f images/minimal/Dockerfile .` (CI builds and pushes by digest) |
+| Build an image | `DOCKER_BUILDKIT=1 docker build -f images/minimal/Dockerfile .` (CI builds and pushes by digest) |
 | Check a built image | `docker run --rm --read-only <img> --self-test` (prints `ok`; the engine A image also checks its CLI and that it carries no login state) |
 
 No database here: no db tests, and `oaf-lint` has nothing to check. Live tests that need a key never run
