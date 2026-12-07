@@ -51,30 +51,14 @@ ENV UV_COMPILE_BYTECODE=0 \
 WORKDIR /src
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git openssh-client \
+ && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
 
-# github's host key only; the deploy keys arrive through the SSH mounts (see images/minimal).
-COPY .github/github_known_hosts /root/.ssh/known_hosts
-RUN chmod 0700 /root/.ssh \
- && printf 'Host github.com oaf-box.github.com\n  StrictHostKeyChecking yes\n' >> /root/.ssh/config \
- && printf '%s\n' 'Host oaf-box.github.com' '  HostName github.com' '  HostKeyAlias github.com' \
-      '  User git' '  IdentityAgent /run/oaf-box.sock' >> /root/.ssh/config
-
-RUN printf '%s\n' \
-      'if [ -S /run/oaf-box.sock ]; then' \
-      '  export GIT_CONFIG_COUNT=1' \
-      '  export GIT_CONFIG_KEY_0=url.ssh://git@oaf-box.github.com/OpenAgenticFramework/oaf-box.git.insteadOf' \
-      '  export GIT_CONFIG_VALUE_0=ssh://git@github.com/OpenAgenticFramework/oaf-box.git' \
-      'fi' > /root/oaf-box-alias.sh
-
 COPY pyproject.toml uv.lock README.md ./
-RUN --mount=type=ssh --mount=type=ssh,id=box,target=/run/oaf-box.sock \
-    . /root/oaf-box-alias.sh && uv sync --frozen --no-dev --no-install-project --no-editable
+RUN uv sync --frozen --no-dev --no-install-project --no-editable
 
 COPY src ./src
-RUN --mount=type=ssh --mount=type=ssh,id=box,target=/run/oaf-box.sock \
-    . /root/oaf-box-alias.sh && uv sync --frozen --no-dev --no-editable
+RUN uv sync --frozen --no-dev --no-editable
 
 
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS runtime
