@@ -60,7 +60,7 @@ def verdict_public(status: int | None, body: Any) -> tuple[bool, str]:
         visibility = body.get("visibility")
         if visibility == "public":
             return True, "the package is public, as decided for this image"
-        return False, f"the package is {visibility!r}, not public: a published image stays published"
+        return False, f"the package is {visibility!r}, not public: keep a published image published"
     return False, f"could not tell whether the package is public (HTTP {status})"
 
 
