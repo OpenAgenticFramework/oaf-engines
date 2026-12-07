@@ -27,16 +27,16 @@ release with the [install guide](https://openagenticframework.github.io/OpenAgen
 ## Quick start
 
 ```sh
-uv sync                      # fetches oaf-kernel over SSH: needs an SSH key registered with GitHub
+uv sync                      # fetches oaf-kernel over https: no key needed
 uv run pytest -q             # unit and M07 conformance tests
 ```
 
 A box image, and the check it runs on itself:
 
 ```sh
-DOCKER_BUILDKIT=1 docker build --ssh default -f images/minimal/Dockerfile -t oaf-engines-minimal .
+DOCKER_BUILDKIT=1 docker build -f images/minimal/Dockerfile -t oaf-engines-minimal .
 docker run --rm --read-only oaf-engines-minimal --self-test   # prints: ok
-DOCKER_BUILDKIT=1 docker build --ssh default -f images/engine-a/Dockerfile -t oaf-engines-engine-a .
+DOCKER_BUILDKIT=1 docker build -f images/engine-a/Dockerfile -t oaf-engines-engine-a .
 docker run --rm --read-only oaf-engines-engine-a --self-test  # also checks the CLI and that no login state is in the image
 ```
 
