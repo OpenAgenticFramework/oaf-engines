@@ -58,14 +58,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Before anything is pushed: the package must be private, or not exist yet (a first push
-      # from this private repository creates it private by default). Public, or a query that
-      # fails, stops the job here (.github/scripts/package_visibility.py). The anonymous-pull check
-      # after the push stays as the second look.
-      - name: the package is private before the push
+      # Before anything is pushed: oaf-engines-minimal is published, so its package must be
+      # public. Private, missing, or a query that fails stops the job here
+      # (.github/scripts/package_visibility.py --public). The anonymous-pull check after the push
+      # stays as the second look.
+      - name: the package is public before the push
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 -I .github/scripts/package_visibility.py oaf-engines-minimal
+        run: python3 -I .github/scripts/package_visibility.py --public oaf-engines-minimal
 
       - name: build and push by digest
         id: push
@@ -96,7 +96,10 @@ jobs:
       # Private means private: an image a client can pull with no credential is a published
       # image. Asked anonymously, the registry must refuse (401/403) or not know it (404); a 200
       # fails the job, and so does any other answer, because "could not look" is not "private".
-      - name: the pushed image is not anonymously readable
+      # oaf-engines-minimal is published on purpose (it bundles no third-party program), so an
+      # anonymous client must be able to pull it: a 200 is required, and any other answer fails.
+      # Engine A's job below keeps the opposite check: it must never be anonymously readable.
+      - name: the pushed image is anonymously readable
         run: |
           set -euo pipefail
           path=openagenticframework/oaf-engines-minimal
@@ -106,9 +109,8 @@ jobs:
             -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
             "https://ghcr.io/v2/${path}/manifests/${{ steps.push.outputs.digest }}")
           case "$code" in
-            401|403|404) echo "anonymous pull refused ($code): private" ;;
-            200) echo "the image is publicly readable"; exit 1 ;;
-            *) echo "could not tell whether the image is private (HTTP $code)"; exit 1 ;;
+            200) echo "anonymous pull allowed: public, as decided" ;;
+            *) echo "an anonymous pull of a published image was refused (HTTP $code)"; exit 1 ;;
           esac
 
       - if: always()
@@ -155,10 +157,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: the package is private before the push
+      - name: the package is public before the push
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 -I .github/scripts/package_visibility.py oaf-engines-minimal
+        run: python3 -I .github/scripts/package_visibility.py --public oaf-engines-minimal
 
       - name: build and push by digest
         id: push
@@ -188,7 +190,10 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "pushed $image@$digest"
 
-      - name: the pushed image is not anonymously readable
+      # oaf-engines-minimal is published on purpose (it bundles no third-party program), so an
+      # anonymous client must be able to pull it: a 200 is required, and any other answer fails.
+      # Engine A's job below keeps the opposite check: it must never be anonymously readable.
+      - name: the pushed image is anonymously readable
         run: |
           set -euo pipefail
           path=openagenticframework/oaf-engines-minimal
@@ -198,9 +203,8 @@ jobs:
             -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
             "https://ghcr.io/v2/${path}/manifests/${{ steps.push.outputs.digest }}")
           case "$code" in
-            401|403|404) echo "anonymous pull refused ($code): private" ;;
-            200) echo "the image is publicly readable"; exit 1 ;;
-            *) echo "could not tell whether the image is private (HTTP $code)"; exit 1 ;;
+            200) echo "anonymous pull allowed: public, as decided" ;;
+            *) echo "an anonymous pull of a published image was refused (HTTP $code)"; exit 1 ;;
           esac
 
       - if: always()

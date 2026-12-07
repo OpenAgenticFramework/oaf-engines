@@ -48,8 +48,25 @@ def verdict(status: int | None, body: Any) -> tuple[bool, str]:
     return False, f"could not tell whether the package is private (HTTP {status})"
 
 
+def verdict_public(status: int | None, body: Any) -> tuple[bool, str]:
+    """``(may_push, why)`` for a package that is published on purpose (``--public``).
+
+    The owner made ``oaf-engines-minimal`` public on 7 Dec 2026: it bundles no third-party
+    program. Pushing to it is allowed only while it IS public, so a package that went private
+    again by accident, or an answer that cannot be read, stops the job just as loudly as the
+    private check does. Engine A is never run with ``--public`` (decision D4).
+    """
+    if status == 200 and isinstance(body, dict):
+        visibility = body.get("visibility")
+        if visibility == "public":
+            return True, "the package is public, as decided for this image"
+        return False, f"the package is {visibility!r}, not public: a published image stays published"
+    return False, f"could not tell whether the package is public (HTTP {status})"
+
+
 def main(argv: list[str]) -> int:
-    package = argv[1]
+    public = "--public" in argv[1:]
+    package = [a for a in argv[1:] if a != "--public"][0]
     token = os.environ.get("GITHUB_TOKEN", "")
     request = urllib.request.Request(
         f"{API}/orgs/{ORG}/packages/container/{package}",
@@ -69,7 +86,7 @@ def main(argv: list[str]) -> int:
         status = refused.code
     except (urllib.error.URLError, TimeoutError, ValueError):
         status = None
-    ok, why = verdict(status, body)
+    ok, why = (verdict_public if public else verdict)(status, body)
     print(f"{package}: {why}")
     return 0 if ok else 1
 
