@@ -293,8 +293,8 @@ waits: P3-6a measured `can_resume` false for `engine_a.claude_code@0.1.0` (M09 *
 4. **How this repository depends on `oaf-box`.** Settled by S17 (oaf-engines#15): a git dependency in
    `pyproject.toml` pinned by **revision**, the same pattern as the kernel pin, installed into
    `images/minimal` by the same `uv sync`. The minimal engine runs every tool call through its
-   `BuiltinToolRunner` and offers the model the schemas of its `builtin_tools.json`. CI fetches it with
-   a separate read-only deploy key (`OAF_BOX_DEPLOY_KEY`), because a deploy key opens one repository.
+   `BuiltinToolRunner` and offers the model the schemas of its `builtin_tools.json`. Both pins are
+   public and fetched over https.
 5. **M07 OQ 2 — Vertex for engine A.** Refused in phase 3; needs a Vertex injection kind to change.
 6. **Engine B** (later): a new plug-in, no change to the rest of the platform.
 7. **Kubernetes box → broker encryption** (phase 6 Gaps G8): if the encrypting CNI fails on DigitalOcean,

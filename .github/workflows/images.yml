@@ -28,14 +28,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
-        with:
-          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
-      - uses: ./.github/actions/github-host-keys
-      # oaf-box is private too, and a deploy key opens one repository: its own key, for this job.
-      - uses: ./.github/actions/oaf-box-key
-        with:
-          key: ${{ secrets.OAF_BOX_DEPLOY_KEY }}
 
       # A config of this job's own: on a self-hosted runner the default is the host user's
       # ~/.docker/config.json, and the login action's post step logs out of ghcr.io there, which
@@ -72,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           image=ghcr.io/openagenticframework/oaf-engines-minimal
-          DOCKER_BUILDKIT=1 docker build --ssh default --ssh "box=$OAF_BOX_KEY_FILE" \
+          DOCKER_BUILDKIT=1 docker build \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
@@ -129,13 +121,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
-        with:
-          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
-      - uses: ./.github/actions/github-host-keys
-      - uses: ./.github/actions/oaf-box-key
-        with:
-          key: ${{ secrets.OAF_BOX_DEPLOY_KEY }}
 
       # A config of this job's own: on a self-hosted runner the default is the host user's
       # ~/.docker/config.json, and the login action's post step logs out of ghcr.io there, which
@@ -168,7 +153,7 @@ jobs:
           set -euo pipefail
           image=ghcr.io/openagenticframework/oaf-engines-minimal
           tag="ingestion-${GITHUB_SHA}"
-          DOCKER_BUILDKIT=1 docker build --ssh default --ssh "box=$OAF_BOX_KEY_FILE" \
+          DOCKER_BUILDKIT=1 docker build \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
@@ -218,13 +203,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
-        with:
-          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
-      - uses: ./.github/actions/github-host-keys
-      - uses: ./.github/actions/oaf-box-key
-        with:
-          key: ${{ secrets.OAF_BOX_DEPLOY_KEY }}
 
       # A config of this job's own: on a self-hosted runner the default is the host user's
       # ~/.docker/config.json, and the login action's post step logs out of ghcr.io there, which
@@ -262,7 +240,7 @@ jobs:
         run: |
           set -euo pipefail
           image=ghcr.io/openagenticframework/oaf-engines-engine-a
-          DOCKER_BUILDKIT=1 docker build --ssh default --ssh "box=$OAF_BOX_KEY_FILE" \
+          DOCKER_BUILDKIT=1 docker build \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \

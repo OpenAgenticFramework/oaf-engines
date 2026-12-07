@@ -323,7 +323,6 @@ def test_markdown_where_it_may_be_a_fixture_a_template_or_part_of_an_image_is_he
 def test_everything_else_is_heavy_wherever_it_sits() -> None:
     for path in (
         ".github/workflows/test.yml",
-        ".github/actions/oaf-box-key/action.yml",
         "pyproject.toml",
         "uv.lock",
         "images/minimal/Dockerfile",
@@ -660,7 +659,7 @@ def test_no_uncertainty_path_can_cause_a_skip() -> None:
         block = jobs(texts[workflow])[job]
         every = [uncommented(s) for s in steps(block)]
         gated = [s for s in every if "steps.decide.outputs.docs_only" in s]
-        assert len(gated) >= 8, len(gated)
+        assert len(gated) >= 7, len(gated)
         for gate in gated:
             assert STEP_GATE in gate, gate
         # And the required job reads its own step's output, so there is no job to crash or skip.
