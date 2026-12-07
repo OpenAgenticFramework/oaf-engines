@@ -1,0 +1,226 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""``descriptors/engines.json``: the static data file this release ships (M07 section 1).
+
+The descriptor is a contract (repo rule 10): changing ``can_resume``, the optional events or the
+supported settings needs a measurement or a new engine version, because published agents pin engine
+versions. So it is asserted field by field against what S7 and S10-4 say, and against the engine
+itself. The file holds four versions of the minimal engine: ``0.4.0`` (P3-5, this package's
+version), and ``0.3.0``, ``0.2.0`` and ``0.1.0``, which stay for the agents that pin them (rules.md
+10).
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+from oaf_kernel.contracts.m07_engines import (
+    OPTIONAL_EVENTS,
+    EngineDescriptor,
+    EngineDescriptorFile,
+    get_engine,
+    list_engines,
+)
+from oaf_kernel.errors import ApiError
+
+from oaf_engines import (
+    DESCRIPTOR_ENV,
+    __version__,
+    descriptor_path,
+    packaged_descriptor_path,
+)
+from oaf_engines.minimal import MinimalEngine
+from oaf_engines.minimal.engine import (
+    IMAGE_DIGEST_UNSET,
+    SUPPLIED_OPTIONAL_EVENTS,
+    SUPPORTED_PROTOCOLS,
+)
+
+
+def _current() -> EngineDescriptor:
+    return get_engine(list_engines(descriptor_path()), "minimal", __version__)
+
+
+def test_the_shipped_descriptor_file_is_valid_and_holds_all_four_minimal_versions() -> None:
+    descriptors = list_engines(descriptor_path())
+    assert [(d.engine_id, d.version) for d in descriptors] == [
+        ("minimal", "0.1.0"),
+        ("minimal", "0.2.0"),
+        ("minimal", "0.3.0"),
+        ("minimal", "0.4.0"),
+        ("engine_a.claude_code", "0.1.0"),
+    ]
+    assert __version__ == "0.4.0"
+
+
+def test_the_descriptor_says_what_m07_phase_3_says_it_says() -> None:
+    """``minimal@0.4.0``: M07 *The minimal engine (phase 3)* "supplies every optional event", so
+    all four are declared; everything else as ``minimal@0.3.0`` — ``supported_settings``
+    ``["git", "memory.conversation"]``, ``needs_workspace`` and ``needs_git_checkout`` true ("may
+    use"), ``can_resume`` true."""
+    minimal = _current()
+    assert minimal.optional_events == OPTIONAL_EVENTS
+    assert minimal.optional_events == frozenset(
+        {
+            "run.llm_call.completed",
+            "run.progress.reported",
+            "run.tool_call.started",
+            "run.tool_call.completed",
+        }
+    )
+    assert minimal.optional_events <= OPTIONAL_EVENTS
+    assert minimal.can_resume is True
+    assert minimal.supported_settings == frozenset({"git", "memory.conversation"})
+    assert minimal.supported_provider_protocols == frozenset(
+        {"openai_chat", "anthropic_messages", "gemini"}
+    )
+    assert minimal.needs_workspace is True
+    assert minimal.needs_git_checkout is True
+
+
+def test_minimal_0_1_0_is_kept_unchanged_for_the_agents_that_pin_it() -> None:
+    """Rule 10: published agents pin engine versions, so S7's descriptor is not edited in place."""
+    old = get_engine(list_engines(descriptor_path()), "minimal", "0.1.0")
+    assert old.optional_events == frozenset({"run.llm_call.completed"})
+    assert old.supported_settings == frozenset()
+    assert old.needs_workspace is False
+    assert old.needs_git_checkout is False
+
+
+def test_minimal_0_2_0_is_kept_unchanged_for_the_agents_that_pin_it() -> None:
+    """Rule 10, and M07: conversation memory is admitted only on ``0.3.0`` and later, so the
+    slice 2 descriptor keeps ``["git"]`` and nothing else changes in it."""
+    old = get_engine(list_engines(descriptor_path()), "minimal", "0.2.0")
+    assert old.supported_settings == frozenset({"git"})
+    assert old.optional_events == frozenset({"run.llm_call.completed", "run.tool_call.completed"})
+    assert old.needs_workspace is True
+    assert old.needs_git_checkout is True
+    later = get_engine(list_engines(descriptor_path()), "minimal", "0.3.0")
+    assert old.model_dump(exclude={"version", "supported_settings", "image_digest"}) == (
+        later.model_dump(exclude={"version", "supported_settings", "image_digest"})
+    )
+
+
+def test_minimal_0_3_0_is_kept_unchanged_for_the_agents_that_pin_it() -> None:
+    """Rule 10: ``0.4.0`` changes the optional events, so it is a new version, and S34's
+    descriptor stays as it was; the two differ in the optional events and nothing else."""
+    old = get_engine(list_engines(descriptor_path()), "minimal", "0.3.0")
+    assert old.optional_events == frozenset({"run.llm_call.completed", "run.tool_call.completed"})
+    assert old.supported_settings == frozenset({"git", "memory.conversation"})
+    current = _current()
+    assert old.model_dump(exclude={"version", "optional_events", "image_digest"}) == (
+        current.model_dump(exclude={"version", "optional_events", "image_digest"})
+    )
+
+
+def test_the_descriptor_does_not_declare_bedrock_or_anything_the_engine_cannot_speak() -> None:
+    """Ruling S0-6: ``bedrock_converse`` waits for P3-5e's SigV4. An engine declaring a protocol
+    it cannot speak lets an agent publish onto it and fail in a box instead of at publish."""
+    minimal = _current()
+    assert "bedrock_converse" not in minimal.supported_provider_protocols
+    assert minimal.supported_provider_protocols <= SUPPORTED_PROTOCOLS
+
+
+def test_the_shipped_descriptor_and_the_engines_own_are_the_same_but_for_the_digest() -> None:
+    """Two places state this engine's contract, and they must not drift: one ships to readers and
+    one is what the engine runs with."""
+    shipped = _current()
+    built = MinimalEngine.default_descriptor(version=shipped.version)
+    assert built.model_dump(exclude={"image_digest"}) == shipped.model_dump(
+        exclude={"image_digest"}
+    )
+
+
+def test_the_image_digest_is_either_a_real_digest_or_unmistakably_unset() -> None:
+    """The images workflow writes the built image's digest in. Until it has, the field says so in
+    a value no registry could resolve: a plausible 64 hex zeroes would be pulled, fail far from
+    here, and read as a registry problem."""
+    for descriptor in list_engines(descriptor_path()):
+        digest = descriptor.image_digest
+        if digest == IMAGE_DIGEST_UNSET:
+            assert "unset" in digest
+            continue
+        algorithm, _, hex_digits = digest.partition(":")
+        assert algorithm == "sha256"
+        assert len(hex_digits) == 64 and all(c in "0123456789abcdef" for c in hex_digits)
+
+
+def test_get_engine_finds_the_minimal_engine_and_refuses_an_unknown_one() -> None:
+    descriptors = list_engines(descriptor_path())
+    assert get_engine(descriptors, "minimal", __version__).engine_id == "minimal"
+    with pytest.raises(ApiError) as raised:
+        get_engine(descriptors, "engine_a.some_cli", "1")
+    assert raised.value.code == "engine.not_found"
+
+
+def test_the_descriptor_env_var_points_a_reader_outside_a_box_at_another_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ruling S0-7: the orchestrator reads the release's file from ``OAF_ENGINES_DESCRIPTOR``."""
+    elsewhere = tmp_path / "release" / "engines.json"
+    elsewhere.parent.mkdir()
+    elsewhere.write_text(
+        json.dumps(
+            {
+                "engines": [
+                    {
+                        "engine_id": "minimal",
+                        "version": "9.9.9",
+                        "image_digest": "sha256:" + "ab" * 32,
+                    }
+                ]
+            }
+        ),
+        "utf-8",
+    )
+    monkeypatch.setenv(DESCRIPTOR_ENV, str(elsewhere))
+    assert descriptor_path() == elsewhere
+    assert descriptor_path({DESCRIPTOR_ENV: str(elsewhere)}) == elsewhere
+    assert list_engines(descriptor_path())[0].version == "9.9.9"
+    # And the box is not moved by it: a box runs the engine in its own image, so an environment
+    # it merely inherited cannot change which descriptor it reads.
+    assert packaged_descriptor_path() != elsewhere
+    assert __version__ in {d.version for d in list_engines(packaged_descriptor_path())}
+
+
+def test_the_file_on_disk_is_the_shape_the_kernel_validates() -> None:
+    """Read as bytes and validated, so a hand-edit that is valid JSON but not a descriptor file —
+    a duplicate id and version, an optional event that is not optional — fails here."""
+    raw = descriptor_path().read_text("utf-8")
+    assert EngineDescriptorFile.model_validate(json.loads(raw)).engines
+
+
+def test_the_descriptor_declares_only_optional_events_the_engine_can_supply() -> None:
+    """A descriptor may declare less than the engine can send, and the engine honours the
+    descriptor. It must not declare *more*: an optional event an engine cannot produce is a
+    promise to the run page that nothing will keep."""
+    for shipped in list_engines(descriptor_path()):
+        assert shipped.optional_events <= SUPPLIED_OPTIONAL_EVENTS
+    assert SUPPLIED_OPTIONAL_EVENTS <= OPTIONAL_EVENTS
+
+
+def test_engine_a_0_1_0_says_what_p3_6a_measured() -> None:
+    """``engine_a.claude_code@0.1.0`` (oaf-engines#3, measured by oaf-engines#4, M07 OQ 1): the
+    four optional events the engine supplies with the pinned CLI, and ``can_resume`` false (the
+    CLI's session is not in the workspace, and it does not refuse a damaged transcript;
+    ``measurements/results/``); a workspace and no git checkout (phase 6); no agent settings;
+    provider API keys over the Anthropic protocol only (Bedrock waits for the broker's SigV4,
+    Vertex is refused in phase 3). It matches the engine's own descriptor."""
+    from oaf_engines.engine_a import ENGINE_ID, ENGINE_VERSION, EngineA
+
+    shipped = get_engine(list_engines(descriptor_path()), ENGINE_ID, ENGINE_VERSION)
+    assert shipped.optional_events == frozenset(
+        {
+            "run.llm_call.completed",
+            "run.progress.reported",
+            "run.tool_call.started",
+            "run.tool_call.completed",
+        }
+    )
+    assert shipped.can_resume is False
+    assert shipped.supported_settings == frozenset()
+    assert shipped.supported_provider_protocols == frozenset({"anthropic_messages"})
+    assert shipped.needs_workspace is True and shipped.needs_git_checkout is False
+    assert shipped.image_digest == IMAGE_DIGEST_UNSET
+    assert shipped == EngineA.default_descriptor()

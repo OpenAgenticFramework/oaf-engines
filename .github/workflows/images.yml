@@ -1,0 +1,330 @@
+name: Images
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'images/**'
+      - 'src/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/images.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  minimal:
+    name: images/minimal
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      # oaf-box is private too, and a deploy key opens one repository: its own key, for this job.
+      - uses: ./.github/actions/oaf-box-key
+        with:
+          key: ${{ secrets.OAF_BOX_DEPLOY_KEY }}
+
+      # A config of this job's own: on a self-hosted runner the default is the host user's
+      # ~/.docker/config.json, and the login action's post step logs out of ghcr.io there, which
+      # erased the login that live runs on the same host pull with (oaf-engines#83).
+      - name: a Docker config of this job's own
+        run: |
+          mkdir -p "$RUNNER_TEMP/docker"
+          # The CLI looks for plugins (buildx, which DOCKER_BUILDKIT=1 needs) under DOCKER_CONFIG
+          # first; on these hosts they are installed in the user's config, so carry them over.
+          if [ -d "$HOME/.docker/cli-plugins" ]; then
+            ln -sfn "$HOME/.docker/cli-plugins" "$RUNNER_TEMP/docker/cli-plugins"
+          fi
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker" >> "$GITHUB_ENV"
+          DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version
+
+      # The private GHCR of this organisation and nowhere else (repo rule "Never").
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Before anything is pushed: the package must be private, or not exist yet (a first push
+      # from this private repository creates it private by default). Public, or a query that
+      # fails, stops the job here (.github/scripts/package_visibility.py). The anonymous-pull check
+      # after the push stays as the second look.
+      - name: the package is private before the push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I .github/scripts/package_visibility.py oaf-engines-minimal
+
+      - name: build and push by digest
+        id: push
+        run: |
+          set -euo pipefail
+          image=ghcr.io/openagenticframework/oaf-engines-minimal
+          DOCKER_BUILDKIT=1 docker build --ssh default --ssh "box=$OAF_BOX_KEY_FILE" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
+            -f images/minimal/Dockerfile \
+            -t "$image:${GITHUB_SHA}" .
+          # Asked of the image before it is pushed: a box image that cannot check itself is not a
+          # release, and finding that out after the push means a digest nobody should use.
+          out=$(docker run --rm --read-only "$image:${GITHUB_SHA}" --self-test)
+          test "$out" = "ok" || { echo "--self-test said: $out"; exit 1; }
+          # The commit this image was built from, asked of the image before it is pushed: glue's
+          # propose_release.py takes release.yaml's `commit` from this label and refuses an image
+          # without it, so an unlabelled digest is one no release can pin.
+          rev=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image:${GITHUB_SHA}")
+          test "$rev" = "$GITHUB_SHA" || { echo "revision label is '$rev', not $GITHUB_SHA"; exit 1; }
+          docker push "$image:${GITHUB_SHA}"
+          digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$image:${GITHUB_SHA}" | cut -d@ -f2)
+          test -n "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "pushed $image@$digest"
+
+      # Private means private: an image a client can pull with no credential is a published
+      # image. Asked anonymously, the registry must refuse (401/403) or not know it (404); a 200
+      # fails the job, and so does any other answer, because "could not look" is not "private".
+      - name: the pushed image is not anonymously readable
+        run: |
+          set -euo pipefail
+          path=openagenticframework/oaf-engines-minimal
+          token=$(curl -s "https://ghcr.io/token?scope=repository:${path}:pull" \
+            | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' || true)
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${path}/manifests/${{ steps.push.outputs.digest }}")
+          case "$code" in
+            401|403|404) echo "anonymous pull refused ($code): private" ;;
+            200) echo "the image is publicly readable"; exit 1 ;;
+            *) echo "could not tell whether the image is private (HTTP $code)"; exit 1 ;;
+          esac
+
+      - if: always()
+        run: docker image rm -f ghcr.io/openagenticframework/oaf-engines-minimal:${GITHUB_SHA} || true
+
+  # The knowledge ingestion box (oaf-engines#31): images/minimal's ``ingestion`` target, the
+  # value of oaf-orchestrator's ``OAF_INGESTION_IMAGE``. Pushed into the minimal image's own
+  # package under an ``ingestion-<sha>`` tag, so it is pulled with the access that package already
+  # grants and no new package has to be opened to the repositories that pull it. A box is named by
+  # digest, never by tag, and the tag matches no ``vX.Y.Z`` a release would read.
+  ingestion:
+    name: images/minimal (ingestion target)
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      - uses: ./.github/actions/oaf-box-key
+        with:
+          key: ${{ secrets.OAF_BOX_DEPLOY_KEY }}
+
+      # A config of this job's own: on a self-hosted runner the default is the host user's
+      # ~/.docker/config.json, and the login action's post step logs out of ghcr.io there, which
+      # erased the login that live runs on the same host pull with (oaf-engines#83).
+      - name: a Docker config of this job's own
+        run: |
+          mkdir -p "$RUNNER_TEMP/docker"
+          # The CLI looks for plugins (buildx, which DOCKER_BUILDKIT=1 needs) under DOCKER_CONFIG
+          # first; on these hosts they are installed in the user's config, so carry them over.
+          if [ -d "$HOME/.docker/cli-plugins" ]; then
+            ln -sfn "$HOME/.docker/cli-plugins" "$RUNNER_TEMP/docker/cli-plugins"
+          fi
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker" >> "$GITHUB_ENV"
+          DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: the package is private before the push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I .github/scripts/package_visibility.py oaf-engines-minimal
+
+      - name: build and push by digest
+        id: push
+        run: |
+          set -euo pipefail
+          image=ghcr.io/openagenticframework/oaf-engines-minimal
+          tag="ingestion-${GITHUB_SHA}"
+          DOCKER_BUILDKIT=1 docker build --ssh default --ssh "box=$OAF_BOX_KEY_FILE" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
+            -f images/minimal/Dockerfile --target ingestion \
+            -t "$image:$tag" .
+          # The task has no --self-test; what it needs before a run is that it, its parsers and
+          # the embedding SDK import on a read-only root, as a box runs.
+          out=$(docker run --rm --read-only --entrypoint python "$image:$tag" \
+            -c "import oaf_box.ingestion.task, pypdf, openai; print('ok')")
+          test "$out" = "ok" || { echo "the import check said: $out"; exit 1; }
+          # The commit this image was built from, asked of the image before it is pushed: glue's
+          # propose_release.py takes release.yaml's `commit` from this label and refuses an image
+          # without it, so an unlabelled digest is one no release can pin.
+          rev=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image:$tag")
+          test "$rev" = "$GITHUB_SHA" || { echo "revision label is '$rev', not $GITHUB_SHA"; exit 1; }
+          docker push "$image:$tag"
+          digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$image:$tag" | cut -d@ -f2)
+          test -n "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "pushed $image@$digest"
+
+      - name: the pushed image is not anonymously readable
+        run: |
+          set -euo pipefail
+          path=openagenticframework/oaf-engines-minimal
+          token=$(curl -s "https://ghcr.io/token?scope=repository:${path}:pull" \
+            | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' || true)
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${path}/manifests/${{ steps.push.outputs.digest }}")
+          case "$code" in
+            401|403|404) echo "anonymous pull refused ($code): private" ;;
+            200) echo "the image is publicly readable"; exit 1 ;;
+            *) echo "could not tell whether the image is private (HTTP $code)"; exit 1 ;;
+          esac
+
+      - if: always()
+        run: docker image rm -f ghcr.io/openagenticframework/oaf-engines-minimal:ingestion-${GITHUB_SHA} || true
+
+  engine-a:
+    name: images/engine-a
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      - uses: ./.github/actions/oaf-box-key
+        with:
+          key: ${{ secrets.OAF_BOX_DEPLOY_KEY }}
+
+      # A config of this job's own: on a self-hosted runner the default is the host user's
+      # ~/.docker/config.json, and the login action's post step logs out of ghcr.io there, which
+      # erased the login that live runs on the same host pull with (oaf-engines#83).
+      - name: a Docker config of this job's own
+        run: |
+          mkdir -p "$RUNNER_TEMP/docker"
+          # The CLI looks for plugins (buildx, which DOCKER_BUILDKIT=1 needs) under DOCKER_CONFIG
+          # first; on these hosts they are installed in the user's config, so carry them over.
+          if [ -d "$HOME/.docker/cli-plugins" ]; then
+            ln -sfn "$HOME/.docker/cli-plugins" "$RUNNER_TEMP/docker/cli-plugins"
+          fi
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker" >> "$GITHUB_ENV"
+          DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version
+
+      # The private GHCR of this organisation and nowhere else. Decision D4: the coding CLI's
+      # licence is not reviewed, so this image is never published anywhere public.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Before anything is pushed: the package must be private, or not exist yet (a first push
+      # from this private repository creates it private by default). Public, or a query that
+      # fails, stops the job here (.github/scripts/package_visibility.py). The anonymous-pull check
+      # after the push stays as the second look.
+      - name: the package is private before the push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I .github/scripts/package_visibility.py oaf-engines-engine-a
+
+      - name: build and push by digest
+        id: push
+        run: |
+          set -euo pipefail
+          image=ghcr.io/openagenticframework/oaf-engines-engine-a
+          DOCKER_BUILDKIT=1 docker build --ssh default --ssh "box=$OAF_BOX_KEY_FILE" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
+            -f images/engine-a/Dockerfile \
+            -t "$image:${GITHUB_SHA}" .
+          out=$(docker run --rm --read-only "$image:${GITHUB_SHA}" --self-test)
+          test "$out" = "ok" || { echo "--self-test said: $out"; exit 1; }
+          # The commit this image was built from, asked of the image before it is pushed: glue's
+          # propose_release.py takes release.yaml's `commit` from this label and refuses an image
+          # without it, so an unlabelled digest is one no release can pin.
+          rev=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image:${GITHUB_SHA}")
+          test "$rev" = "$GITHUB_SHA" || { echo "revision label is '$rev', not $GITHUB_SHA"; exit 1; }
+          docker push "$image:${GITHUB_SHA}"
+          digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$image:${GITHUB_SHA}" | cut -d@ -f2)
+          test -n "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "pushed $image@$digest"
+
+      - name: the pushed image is not anonymously readable
+        run: |
+          set -euo pipefail
+          path=openagenticframework/oaf-engines-engine-a
+          token=$(curl -s "https://ghcr.io/token?scope=repository:${path}:pull" \
+            | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' || true)
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${path}/manifests/${{ steps.push.outputs.digest }}")
+          case "$code" in
+            401|403|404) echo "anonymous pull refused ($code): private" ;;
+            200) echo "the image is publicly readable"; exit 1 ;;
+            *) echo "could not tell whether the image is private (HTTP $code)"; exit 1 ;;
+          esac
+
+      - if: always()
+        run: docker image rm -f ghcr.io/openagenticframework/oaf-engines-engine-a:${GITHUB_SHA} || true
+
+  # The descriptor M09 starts a box from carries each image's digest (M07 section 1). It is written
+  # here, into an artifact, and not committed: a digest exists only after its push, and a workflow
+  # that pushed a commit back to main would race every other job on it. The release (ADR 0021's
+  # manifest) is what collects this file.
+  descriptor:
+    name: engines.json with both digests
+    needs: [minimal, engine-a]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: write the digests into the descriptor
+        run: |
+          set -euo pipefail
+          python3 -I - "${{ needs.minimal.outputs.digest }}" "${{ needs.engine-a.outputs.digest }}" <<'PY'
+          import json, sys, pathlib
+          digests = {"minimal": sys.argv[1], "engine_a.claude_code": sys.argv[2]}
+          for engine_id, digest in digests.items():
+              assert digest.startswith("sha256:"), (engine_id, digest)
+          path = pathlib.Path("src/oaf_engines/descriptors/engines.json")
+          data = json.loads(path.read_text("utf-8"))
+          for engine in data["engines"]:
+              engine["image_digest"] = digests[engine["engine_id"]]
+          out = pathlib.Path("engines.json")
+          out.write_text(json.dumps(data, indent=2) + "\n", "utf-8")
+          print(out.read_text("utf-8"))
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engines-descriptor-${{ github.sha }}
+          path: engines.json
+          if-no-files-found: error

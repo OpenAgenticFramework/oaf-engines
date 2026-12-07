@@ -1,0 +1,324 @@
+{
+ "description": "descriptions/form_intake.md",
+ "turns": [
+  {
+   "tool_calls": [
+    {
+     "name": "recipes_find",
+     "arguments": {
+      "q": "answer a form submitted to a webhook"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "node_kinds_list",
+     "arguments": {}
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_create",
+     "arguments": {
+      "name": "Form intake",
+      "description": "Contact form submissions, tidied and recorded."
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "start",
+      "kind": {
+       "slug": "trigger.manual",
+       "version": 1
+      },
+      "mode": "all_items",
+      "settings": {}
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "clean",
+      "kind": {
+       "slug": "data.set",
+       "version": 1
+      },
+      "mode": "per_item",
+      "settings": {
+       "fields": {
+        "fields": {
+         "name": "item.name.trim()",
+         "email": "item.email.trim().lower()"
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "valid",
+      "kind": {
+       "slug": "data.filter",
+       "version": 1
+      },
+      "mode": "per_item",
+      "settings": {
+       "keep": "item.email.contains('@')"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "record",
+      "kind": {
+       "slug": "data.map",
+       "version": 1
+      },
+      "mode": "per_item",
+      "settings": {
+       "fields": {
+        "fields": {
+         "name": "item.name",
+         "email": "item.email",
+         "subject": "Contact from {{ item.name }}"
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "start",
+      "to_node": "clean"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "clean",
+      "to_node": "valid"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "valid",
+      "to_node": "record"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "item.name.trim()",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "email": {
+          "type": "string"
+         },
+         "message": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "item.email.trim().lower()",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "email": {
+          "type": "string"
+         },
+         "message": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "item.email.contains('@')",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "email": {
+          "type": "string"
+         },
+         "message": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "item.name",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "email": {
+          "type": "string"
+         },
+         "message": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "item.email",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "email": {
+          "type": "string"
+         },
+         "message": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "Contact from {{ item.name }}",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "email": {
+          "type": "string"
+         },
+         "message": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_get",
+     "arguments": {
+      "workflow_id": "$WORKFLOW"
+     }
+    }
+   ]
+  },
+  {
+   "text": "The form intake workflow is built: it tidies each submission, drops bad emails and keeps a record."
+  }
+ ]
+}

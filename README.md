@@ -1,0 +1,61 @@
+# oaf-engines
+
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
+Agent engines for [OpenAgenticFramework](https://openagenticframework.github.io/OpenAgenticFramework/): the minimal engine, coding-agent adapters, their engine descriptors and box images. It is the plug-in side of module M7. Engines run inside a run's box, call models through the credential broker, and report everything as run events.
+
+## Where it fits
+
+```mermaid
+flowchart LR
+  ORCH[oaf-orchestrator] --> RUN[oaf-runner]
+  RUN --> ENG[oaf-engines in a box]
+  ENG --> ORCH
+  ENG --> RUN
+  ENG --> API[oaf-api]
+```
+
+## Status
+
+This repository implements the engine harness, the minimal engine and Engine A. The platform
+release manifest pins both engine images by digest.
+
+**Testing the platform?** You do not build this repository. Install the whole platform from a
+release with the [install guide](https://openagenticframework.github.io/OpenAgenticFramework/operations/install.html), and report problems on the
+[main repository](https://github.com/OpenAgenticFramework/OpenAgenticFramework/issues) if you are not sure which component is at fault.
+
+## Quick start
+
+```sh
+uv sync                      # fetches oaf-kernel over SSH: needs an SSH key registered with GitHub
+uv run pytest -q             # unit and M07 conformance tests
+```
+
+A box image, and the check it runs on itself:
+
+```sh
+DOCKER_BUILDKIT=1 docker build --ssh default -f images/minimal/Dockerfile -t oaf-engines-minimal .
+docker run --rm --read-only oaf-engines-minimal --self-test   # prints: ok
+DOCKER_BUILDKIT=1 docker build --ssh default -f images/engine-a/Dockerfile -t oaf-engines-engine-a .
+docker run --rm --read-only oaf-engines-engine-a --self-test  # also checks the CLI and that no login state is in the image
+```
+
+An engine does not run on its own: it runs in a box the orchestrator starts. Run the whole platform with `docker compose up` from the [glue repository](https://github.com/OpenAgenticFramework/OpenAgenticFramework); see [Getting started](https://openagenticframework.github.io/OpenAgenticFramework/getting-started.html).
+
+## Documentation
+
+- This component: <https://openagenticframework.github.io/oaf-engines/>
+- The platform: <https://openagenticframework.github.io/OpenAgenticFramework/>
+- In this repository: [`docs/SPEC.md`](docs/SPEC.md)
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Contributors sign the CLA described there.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
+
+## License
+
+Apache License 2.0. Copyright (c) 2026 AInvirion LLC.

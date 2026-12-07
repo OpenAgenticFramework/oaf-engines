@@ -1,0 +1,262 @@
+[project]
+name = "oaf-engines"
+version = "0.4.0"
+description = "M7 engine plug-ins for OpenAgenticFramework: the box harness and the minimal engine"
+requires-python = ">=3.12"
+dependencies = [
+    # The M07 interface, the descriptor functions, the provider adapters and the masking filter.
+    # Three protocol extras, and only three: the slice's descriptor declares openai_chat,
+    # anthropic_messages and gemini. Bedrock waits for P3-5e's SigV4 (ruling S0-6), so its SDK is
+    # not installed either — an extra nobody can reach is weight in every box image.
+    "oaf-kernel[openai,anthropic,google-genai]",
+    # M05's in-box tool library and the four built-in tools (S16): the tool loop runs every call
+    # through its ``BuiltinToolRunner``, and its ``builtin_tools.json`` is the one schema source.
+    "oaf-box",
+    "httpx>=0.28",
+]
+
+[project.scripts]
+# The box's entry point: the harness picks the engine named by the run spec's frozen definition.
+oaf-engine = "oaf_engines.harness.main:main"
+
+[tool.uv.sources]
+# Pinned by revision, not by tag: a tag can be moved and a box image is built from this pin. This
+# is oaf-kernel main at 443947b: the commit the public oaf-kernel is seeded from, so a public install
+# can resolve it (since dbdccff: docs, CI, and licence headers plus one reflowed comment under src/,
+# no code change). Before it,
+# dbdccff (oaf-kernel#354, OpenAgenticFramework#788: a recipe for posting from an unattended workflow, and output.webhook says it cannot run). Before it, 562ad87 (oaf-kernel#353, OpenAgenticFramework#769: a refused quick agent names its step, setting and rule, and agent.quick's settings say to leave them out; on top of a2efceb, oaf-kernel#352, OpenAgenticFramework#768: a webhook's body is one item). Before it, 3db0f61 (oaf-kernel#351, oaf-kernel#349: a recipe search reads a request's direction from its verb, so asking to call an API never answers the webhook recipe first, in English or Spanish). Before it, 73da904 (oaf-kernel#348, OpenAgenticFramework#743: the recipe catalogue, M08 listRecipes and the tool recipes.find; it carries 0cda298 and b3a52f7 too). Before it, 7d21bf0 (oaf-kernel#341, oaf-kernel#340: a tool's top-level oneOf/anyOf/allOf/enum/const/not is stripped in the OpenAI and Gemini adapters and moved into the tool description, so an agent pinning http.get, http.request or github.find_by_marker can run on those providers at all -- the provider answered 400 before the agent loop started. anthropic and bedrock still send the schema verbatim, on purpose). On top of ece1777 (oaf-kernel#342, OpenAgenticFramework#733: agent.quick states QuickAgent's fields and a refused setting names the field). Before it, c498c2a (oaf-kernel#336, OpenAgenticFramework#628: a step after a mapped edge reads the mapping's keys; oaf-kernel#333, OpenAgenticFramework#671 slice 1b: secret assignments, enforced; oaf-kernel#335 CLA auto-sign). Before it, 053893b (oaf-kernel#321, OpenAgenticFramework#671: a step carries its routes). On top of 3b18bc1 (oaf-kernel#318, OpenAgenticFramework#653: the assistant's tool list
+# names ``providers.list_models``; oaf-kernel#317, OpenAgenticFramework#655: one file per write key).
+# Before it, 2b4aa6c (oaf-kernel#316, OpenAgenticFramework#653: model list filters, on top
+# of 8bb191a oaf-kernel#314, OpenAgenticFramework#657, 345f78b oaf-kernel#313,
+# OpenAgenticFramework#629: ``ToolResult.outcome_unknown``, and d0593e9 oaf-kernel#312,
+# OpenAgenticFramework#656: ``workflows.request_triggers``). Before it, a84cbd4 (oaf-kernel#310 unreachable nodes, #309 and #308 structured agent input, on top of 16c1ddf oaf-kernel#307 #628 and a540fa1: oaf-kernel#306, OpenAgenticFramework#637): the assistant's
+# per-turn budget, ``assistant.turn_budget_reached`` and its constants. Before it, oaf-kernel
+# 734d221 on main (oaf-kernel#304, OpenAgenticFramework#598 part A): the web tools' box refusals, their results always untrusted, and a manifest tool's ``keywords``, which the
+# oaf/builtin manifest now carries. Before it, oaf-kernel ``41bdaca`` (oaf-kernel#301):
+# ``ToolDescriptor.http_call`` and the M15 web-API declarations (OpenAgenticFramework#598, part B).
+# Before it, 463dc86 (oaf-kernel#297): it carries ``FrozenAgent.input_schema`` and the
+# shared input checks (bd577fd, oaf-kernel#291, OpenAgenticFramework#593), which every reader of a
+# frozen version needs before oaf-api admits an input schema, and ``apply_input_defaults`` (#601).
+# Before it, 75acd86 (oaf-kernel#283): a provider's 4xx keeps its own message, redacted,
+# as ``details.provider_message``, which the run's failure line repeats (oaf-engines#93). It also
+# carries #279-#282 (CORS header, M08 graph rule, M15 request-tool flags), none of which this
+# engine reads. Before it, 44295a7 (oaf-kernel#278): M10's per-input step count for a long-lived run
+# (``BoxSpec.input_seq``, ``begin_input``; oaf-runner#94), which this engine's own count follows.
+# Before it, 05b95d1 (oaf-kernel#273): ``ToolResultPart.untrusted``, the verdict a
+# stored tool result carries so a replayed assistant conversation marks the run untrusted only for
+# results that may be outside content (OpenAgenticFramework#456). Unset means outside.
+# Before it, f84dceb (oaf-kernel#271): a broker refusal is raised under the broker's own
+# ``broker.*`` code instead of as the provider's ``provider.key_rejected``. The broker refuses with
+# the kernel error body and a 403 (M10 section 5), and ``failure_for_status`` read only the status, so
+# the step limit surfaced as a rejected key and ``BROKER_LIMIT_CODES`` (oaf-engines#71) could never
+# match. The ``openai``, ``anthropic`` and ``gemini`` adapters now pass the body their SDK keeps.
+# Before it, a1c9649 (oaf-kernel#266): ``OperationIntent.proposed_call`` and
+# ``LedgerEntry.proposed_call``, so an engine sends the call it is asking to make and a resumed box
+# can run the one M9 holds an unspent approval for -- the digest identifies arguments and cannot
+# reproduce them, which is why an approval could not be used. The type refuses a call that does not
+# hash to its digest, and only an ``intended`` entry may carry one. Also carries oaf-kernel#267 (a
+# draft tool stays exempt after the run reads outside content), #268 and #269.
+# Before it, 550900e (oaf-kernel#263): the bounded provider retry now WAITS between its
+# attempts -- ``Retry-After`` honoured in both of its forms, an exponential backoff with jitter when
+# the provider names none, and a cap on the total wait one call may add, refusing rather than
+# sleeping past it. Before that, all four retry loops resumed with a bare ``continue``, so three
+# attempts left within milliseconds and a 429 was spent before the limit it was waiting on could
+# clear. **It is not a fix for the phase 3 agents blocker**: that run failed ``engine.llm_error``,
+# which M07's contract answers 502 for, so a 502 read off the API is our own status for a failed run
+# rather than a gateway refusal -- the measurement is on glue#76, not here.
+#
+# On top of 68b8e4c (oaf-kernel#260): a provider's 402 and 429 named as
+# ``provider.payment_required`` and ``llm.rate_limited`` instead of ``request.validation``. On top of
+# b2a3e90 (oaf-kernel#255, on #253): M09's ``listRunOperations``, so a resumed box can see the ledger
+# rows its own write markers do not name -- the phase 3 agents blocker (oaf-engines#42). On top of
+# bc8b8d7 (oaf-kernel#248): M05's ``RouteSpec.auth`` and M10's
+# ``BrokerRoute.auth``, required on a connection route (oaf-runner#5), on top of ce1135b
+# (oaf-kernel#234): M15's phase 4 ``WORKFLOW_TOOLS``, M08's ``FakeWorkflows`` and the expression
+# library the assistant's workflow exit test runs against (oaf-engines#5), ``run.llm_call.started``
+# (oaf-kernel#178) and phase 3 wave 0's full M07 conformance suite, the M09 fake's ledger and
+# approval gate, and ``FakeBox`` (oaf-kernel#166).
+oaf-kernel = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git", rev = "443947b0a5b45bcf7f276e1d4842c8cd3ebd93ef" }
+# The same way, and for the same reason (SPEC open question 4): oaf-box main at oaf-box#41's merge,
+# knowledge ingestion as a system run (``python -m oaf_box.ingestion.task``, which the ingestion
+# image runs, oaf-engines#31), on top of the signed ``oaf/assistant`` package with the workflow
+# tools and ``assistant_tool_runner(emit=...)`` and the in-box tool library (``BoxToolRunner``,
+# package verification at every box start, the ledger client). It pins kernel ce1135b; the override
+# below puts 9bd3aa1 in its place.
+#
+# Earlier pin, oaf-box main ff7f1ab: oaf-box#81, the deadline also cuts a stalled TLS handshake, on top of
+# oaf-box#80 (OpenAgenticFramework#598, part A), web.fetch and http.get
+# following redirects to allowed hosts only, the two box refusals, one deadline per call,
+# ``http.request`` schema version 2 with a JSON body, and the tools' search keywords; on kernel
+# 734d221. Before it, oaf-box ``003cc88``: oaf-box#79 (OpenAgenticFramework#598, M05 B5), the
+# OpenAPI executor (``BoxToolRunner(openapi_tools=...)``).
+# Before it, oaf-box 05229dd: oaf-box#77 (OpenAgenticFramework#612), ``workflows.request_test_run``
+# without input tests with the trigger's own sample (``input_source: trigger``), and the approval
+# binds that source. It imports no new kernel type, so kernel stays at 463dc86.
+# Before it, oaf-box fecac51: oaf-box#76, the box on kernel 463dc86 (``FrozenAgent.input_schema``).
+# Before it, oaf-box feeb8a6: oaf-box#74 (OpenAgenticFramework#611), a publish or test-run request that
+# M9 approved at creation answers ``approved`` with ``approved_by: automatically``, never
+# ``waiting_for_approval``; a done answer says who approved it.
+# Before it, oaf-box fa01155: oaf-box#75 (OpenAgenticFramework#601), ``agents.update_draft`` sets
+# ``input_schema`` with defaults; and oaf-box#73 (OpenAgenticFramework#597), the draft-write tools
+# send their ledger key as Idempotency-Key.
+# Before it, oaf-box f5f06f8 (oaf-box#68, OpenAgenticFramework#569): ``onboarding.save_profile`` carries
+# one ``suggestion`` of what to build first ({kind, title, request}) with the answers in one call, its
+# shape refused in the box before any call; Home offers it with Build this. schema_version stays 1.
+# Before it, oaf-box ee054c0 (oaf-box#69, OpenAgenticFramework#573): ``agents.update_draft`` names a
+# model's two fields before any call and refuses a null model; when M6 refuses a model it does not
+# know, the assistant is told the provider ids (never names) so it can correct a mistyped id.
+# Before it, oaf-box 412bc1f (oaf-box#67, OpenAgenticFramework#562): a refused confirmed publish says
+# whether it published (M11 refusing the triggers after the commit is "published, triggers off"),
+# or that nothing was published and the one next step; a publish request for an already published
+# workflow creates no card. It stops the approved-publish-card loop.
+# Before it, oaf-box 8cee8c4 (oaf-box#66, oaf-api#602): a draft write or confirmed publish refused
+# ``agent.locked`` / ``workflow.locked`` tells the assistant another person is editing by hand and
+# to wait, instead of a bare refusal; M06/M08 now take the edit lock on each assistant write.
+# Before it, oaf-box e11fc22 (oaf-box#64): a check names a source or reads nothing -- ``scope`` and
+# ``item_index`` beside the model's own shape no longer mark the run, which the first live run of
+# #63 showed the model sending. A source key or an undeclared key still does.
+# Before it, oaf-box 30704a1 (oaf-box#63, with #62): ``workflows.check_expression`` is outside content
+# per call, not per tool. A check against a ``scope_shape`` the model wrote, or against nothing,
+# reads no run's or sample's items and no longer marks the run untrusted; a call naming a source,
+# or carrying any other key, still does (OpenAgenticFramework#508). Kernel pin unchanged.
+# Before it, oaf-box c6989d3 (oaf-box#61): the assistant may set an agent's ``examples``,
+# ``output_schema`` and ``allowed_hosts`` on a draft. ``agents.update_draft`` accepted none of them,
+# so an assistant-built agent answered JSON text under ``answer``, kept its agent type's seed
+# examples, and could not reach the host its ``rss.read`` tool needed. The hosts reach nothing until a
+# person approves the test run or publish. Kernel pin unchanged (a1c9649 in the box, overridden below).
+# Before it, oaf-box 31cdae3 (oaf-box#59): **the box sends the call, not only its digest.**
+# ``begin_operation`` builds its request body by hand, and ``proposed_call`` was not in it -- so this
+# engine put the call on its ``OperationIntent``, the kernel declared the field and M9 stored and
+# served it, and a live build still showed ``proposed_call`` NULL on **every** ledger row. All three
+# of the box's callers pass it now, each taking the version from the pin it holds and the input from
+# the same value the digest comes from, so the kernel's check that they agree holds by construction.
+# Its ``args_digest`` is also now pinned by a vector that fixes the whole canonical form, which
+# matters because the kernel **verifies** the pair: a drift in either copy would refuse every write.
+# Before it, oaf-box 3fffb47 (oaf-box#58): ``_change_draft`` refuses a draft that moved instead of
+# re-reading and recomputing the change. The retry wrote a body computed against the NEW revision,
+# and ``body_for`` is a diff against the draft it is given, so where a call waits for a person --
+# an assistant's write calls do -- it could apply a change nobody was shown. **It is not the fix
+# for the approval loop** (oaf-orchestrator#135): the ledger key is
+# ``operation_key(run_id, step_id, item_index)``, which nothing that function computes can reach.
+#
+# On top of 512cea7 (oaf-box#55): the assistant's ``agents.create`` advertises
+# ``specialisation`` as an enum of the five installed ids instead of an open string. The box
+# validates a tool call's input against ``input_schema`` before calling, so the invented value
+# measured on glue#76 -- ``"Customer support"``, refused 66 times in one run -- is now refused in the
+# box with no API round trip. The manifest reaches a run only through this repository's image, which
+# is why this pin has to move; it does not bound the retry loop, which is
+# OpenAgenticFramework#450.
+#
+# On top of 9defc90 (oaf-box#53), which carries two things this engine needs.
+# ``list_run_operations`` (oaf-box#49) is the paged read this engine's resume uses to see the
+# ledger rows its write markers do not name (oaf-engines#42). The refusal printer (oaf-box#53)
+# prints every refusal's code, status, request method and path on the box's own stderr, with the
+# field paths a validation refusal names. That is the instrument for telling a
+# ``request.validation`` raised by ``check_schema`` from one raised by the platform's HTTP
+# validation handler, which this engine's own reason line cannot distinguish. The measurement
+# behind it is on oaf-engines#49 and glue#76, not here: a pin comment cannot carry a field report
+# a reader of this file is able to check.
+# Now oaf-box main at 555f82b: the commit the public oaf-box is seeded from. It differs from v0.3.1
+# only in docs, CI and its own kernel pin (oaf-box#135, to 443947b), so the box source is the signed
+# release's source. Kernel 443947b. Before it, 7f09bad, the commit the signed oaf-box release v0.3.1 was cut from
+# (oaf-box#131: every published box image carries its revision label; oaf-box#129 moved
+# oaf/builtin to 0.1.4 and oaf/assistant to 0.13.0; oaf-box#130 re-pinned its kernel to 73da904,
+# the post-rewrite address of the same commit). Kernel 73da904, overridden to dbdccff
+# below. Before it, 0121dff, the commit the signed oaf-box release v0.3.0 was cut from
+# (oaf-box#128, OpenAgenticFramework#788: oaf/assistant 0.12.0, an unattended workflow is not
+# published to wait on every run unasked). Pinning the release commit itself makes glue's ``box:``,
+# this install and the signed packages one commit. Kernel unchanged, 73da904, overridden to dbdccff
+# below.
+# Before it, 2f2d8d8, the commit the signed release v0.2.0 was cut from (oaf-box#127,
+# oaf-box#110: each platform package is released at its own manifest version; oaf/builtin 0.1.3,
+# oaf/assistant 0.11.0, OpenAgenticFramework#590).
+# Before it, 2f6c5b5 (oaf-box#126, OpenAgenticFramework#769: oaf/assistant 0.11.0, a refused
+# quick-agent publish names the step, setting, rule and fix; kernel 73da904, overridden to 562ad87 below).
+# Before it, 0a4436c (oaf-box#125, oaf-box#122: oaf/assistant 0.10.0, connections.list@3
+# answers only the fields it names, at every level, each with an explicit type, and refuses a body
+# it does not recognise; kernel 73da904, overridden to 3db0f61 below). Before it, c188b5a (oaf-box#124, OpenAgenticFramework#750: oaf/assistant 0.9.0, the
+# publish tools read the draft's latest test run themselves and create no card, and use no
+# approval, until it has ended and succeeded; the card says only the revision and that run as the
+# platform read it, and the publish tools take no reason; kernel unchanged, 73da904). Before it,
+# 92e8de9 (oaf-box#123, OpenAgenticFramework#758: oaf/builtin 0.1.3, a cut
+# web.fetch page ends its text with a note naming how much of how much it returned; kernel
+# unchanged, 73da904), on top of b34485f (oaf-box#120, OpenAgenticFramework#754: oaf/assistant 0.8.0,
+# agents.update_draft@2 binds an agent's connections, connections.list@2 drops the run's
+# may_assign and says where a person assigns a restricted connection, and a connection.not_assigned
+# refusal keeps only plain ids), on top of 7d6bd4d (oaf-box#121, OpenAgenticFramework#750:
+# oaf/assistant 0.7.0, a started test run says to read its result before asking to publish). Kernel
+# unchanged (73da904, the same as this package). Before it, 9165e7e (oaf-box#119,
+# OpenAgenticFramework#743: oaf/assistant 0.6.0, recipes.find searches the platform's recipes).
+# Before it, 23a580a (oaf-box#116, OpenAgenticFramework#741: oaf/assistant 0.5.0,
+# runs.get waits for a run to end), on top of 16ab652 (oaf-box#115, OpenAgenticFramework#740:
+# oaf/builtin 0.1.2, files.save_artifact@2 takes the text itself) and b06c5ea (oaf-box#114,
+# kernel 7d21bf0, the same kernel this package pins).
+# Before it, a8d2395 (oaf-box#113, OpenAgenticFramework#704: an API refusal names its
+# field and reason to the model), on top of 0963f59 (oaf-box#111, OpenAgenticFramework#733:
+# oaf/assistant 0.4.0, runs.events@2 answers its next_after cursor, workflows.request_test_run@2
+# refuses a test before the agent its step calls is published).
+# Before it, 905f4d9 (oaf-box#107, OpenAgenticFramework#668: email tools over the
+# broker's mail routes; oaf/builtin 0.1.1), on top of a025a79 (oaf-box#109,
+# OpenAgenticFramework#628: workflows.check_expression
+# previews a run's item instead of checking by run, which the assistant's credential is always
+# refused; says node.<step> is a list of that step's items).
+# Before it, 9ec2944 (oaf-box#108, oaf-engines#133: no child holds the broker token;
+# a lease of the harness's BrokerProxy).
+# Before it, on top of 8e07132 (oaf-box#103, OpenAgenticFramework#628: the assistant's tool answers name the fields that exist; oaf-box#106, OpenAgenticFramework#607: platform package versions name one content; oaf-box#104 CLA auto-sign; oaf-box#105 pinned github.com SSH host keys), which pins kernel 053893b; the override below puts 7d21bf0 in its place. Before it, e3fe59b (oaf-box#102: the assistant's tool texts on tool steps). Before it, efbcf44 (oaf-box#101: a workflow step runs its own pin with its own routes). Before it, 7144ab5 (oaf-box#100: a refused tool input names the field). Before it, 69e08b9 (oaf-box#99: uv 0.13.6). Before it, 7f67ae5 (oaf-box#91, OpenAgenticFramework#655: a file output saves under the
+# ledger key; oaf-box#90, OpenAgenticFramework#653: ``providers.list_models``), which pins kernel
+# 90486cc; the override below puts 3b18bc1, one commit on, in its place. Before it, 0853680 (oaf-box#89, OpenAgenticFramework#629: an unknown write outcome is a
+# field on the result; oaf-box#88, OpenAgenticFramework#657: ``workflows.request_triggers``), which
+# pins the same kernel 2b4aa6c. Before it, 749d6ff (oaf-box#87, #656: the assistant publishes the next version of a published workflow), on top of c16d754 (oaf-box#85 and #86, #645: map input for agents with input fields), on top of 40d754e (oaf-box#84, #628: no publish card without a passing latest test; continue the build target), on top of db82365 (oaf-box#82 and #83, OpenAgenticFramework#627): a 5xx on a write is
+# an "unknown outcome, check before retrying" result instead of ending the box, and every exit 70
+# writes its code and reason to the run log first. It pinned kernel 734d221, and the override below
+# put a84cbd4 (oaf-kernel#310, additive on 16c1ddf) in its place.
+oaf-box = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-box.git", rev = "555f82bcbc4ebaf3c87e284544a3f577757d5000" }
+
+[tool.uv]
+# oaf-box pins oaf-kernel without this package's extras. Two git URLs for one package cannot both
+# be installed, so this package's pin is the one the box image gets.
+#
+# **It has to name the same commit as the `rev` above**, and it did not: this override sat at
+# bc8b8d7 while that pin moved to b2a3e907 and then here. The lock resolved the `rev` both times,
+# so the images were right and the file was lying -- which is worse than a mismatch that fails,
+# because nothing surfaced it. `tests/minimal/test_kernel_pin.py` now fails when they disagree.
+override-dependencies = [
+    "oaf-kernel[openai,anthropic,google-genai] @ git+ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git@443947b0a5b45bcf7f276e1d4842c8cd3ebd93ef",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.11",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/oaf_engines"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+
+# oaf-box ships no ``py.typed`` marker yet, so its annotations are followed explicitly rather than
+# read as ``Any``: the tool loop's types come from it.
+[[tool.mypy.overrides]]
+module = ["oaf_box", "oaf_box.*"]
+follow_untyped_imports = true

@@ -1,0 +1,294 @@
+name: Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+    # Drafts: required jobs fail at once and the rest skip; `ready_for_review` starts the run
+    # that counts, and `converted_to_draft` stops an earlier green result standing for the head.
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Whether this change is documentation-only (#698). The `image` job below reads the answer and
+  # skips on a documentation-only PULL REQUEST. On a push to main `image` runs whatever the answer
+  # is, because the first clause of its gate is `github.event_name != 'pull_request'`; on a
+  # dispatch there is no range, so the answer is `false` and it runs for that reason too.
+  #
+  # The rules are in scripts/ci_docs_only.py, unit-tested in tests/test_ci_docs_only.py. Every way
+  # of not knowing -- no range, no classifier at the base, a failed diff, an empty diff, an error
+  # -- answers `false`, and a FAILURE of this job does not skip anything either: `image`'s `if:`
+  # starts with `!cancelled()`, so a failed `changes` still lets it run, and an empty output is not
+  # `'true'`. Without that guard a failed `changes` would skip `image`, and GitHub counts a skipped
+  # check as passing.
+  #
+  # The classifier is taken from the BASE revision, never from the checkout: the checkout is the
+  # pull request's tree, and a pull request that could edit the classifier could skip its own image
+  # build. A base without the script answers `false`, so the image is built.
+  #
+  # The required `test` job below does NOT read this job's output; it decides for itself, in a step,
+  # and the comment there says why.
+  changes:
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    name: Documentation-only change
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.decide.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0   # the merge base of the range must be reachable
+      - name: Is this change documentation-only?
+        id: decide
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || '' }}
+        run: |
+          cls="$RUNNER_TEMP/ci_docs_only.py"
+          rm -f "$cls"
+          if [ -z "$BASE" ] || ! git show "$BASE:scripts/ci_docs_only.py" > "$cls" 2>/dev/null; then
+            echo "heavy  <no classifier at the base revision '$BASE': cannot tell, so run>"
+            echo "docs_only=false"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -I "$cls" "$BASE" "$HEAD"
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      # Required check: a skip would count as passing, so on a draft it fails here, before
+      # any work. Marking the pull request ready starts the run that counts.
+      - name: A draft runs this check when it is marked ready
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "This pull request is a draft. test runs when it is marked ready for review."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0   # the merge base of the range must be reachable
+
+      # UNGATED ON PURPOSE, and the one step in this job that must never carry a condition.
+      #
+      # Its subject is "a markdown path nobody has classified yet": `*.md` is light by extension
+      # and the classifier's deny list is a set of known-heavy prefixes, so markdown in a NEW
+      # top-level directory -- `prompts/system.md`, a runtime asset -- falls through to light. On
+      # the very pull request that adds such a path the classifier answers documentation-only, so
+      # gating this step on that answer would switch the guard off by exactly the condition it
+      # exists to detect: the suite would skip and the inventory would never execute.
+      #
+      # It costs nothing to leave ungated: standard library, this checkout's own copy of the
+      # classifier and git, with no dependency install. It reads THIS tree's rules rather than the
+      # base revision's, because the question is about the tree being proposed; a pull request
+      # cannot relax those rules to dodge it, since editing the classifier or its test is a `*.py`
+      # change and heavy by extension, so everything runs for it anyway.
+      - name: Every markdown path in the tree is classified deliberately
+        run: python3 -I scripts/ci_docs_only.py --inventory
+
+      # Whether this change is documentation-only (#698). Every step below reads the answer and
+      # skips on a documentation-only PULL REQUEST. On a push to main every step runs whatever the
+      # answer is, and on a dispatch there is no range so the answer is `false` and they all run.
+      #
+      # THE DECISION IS MADE INSIDE THIS JOB, in a step, rather than read from the `changes` job
+      # above. `test` is a required check (with `Validate Repository Files`), and a skipped
+      # required check counts as passing, so this job must always run and always report:
+      #
+      #   * `needs: changes` alone would skip it whenever `changes` failed or skipped, which is a
+      #     required check turning green without running;
+      #   * keeping it alive would take a job-level `if:` such as `!cancelled()`, and a job-level
+      #     condition on a required job is itself a way for that job to skip -- oaf-box's #70
+      #     ruling refuses one outright on the required job of the same name.
+      #
+      # So `test` depends on nothing, always runs, always reports a real result, and merely does
+      # nothing expensive when the change is documentation. The saving is the whole body of the job
+      # -- the dependency install, ruff, mypy and pytest -- not the runner minute it takes to
+      # decide.
+      #
+      # EVERY step gate below carries `github.event_name != 'pull_request' ||` as its first
+      # clause, exactly as the job-level gate does, so **only a pull request can ever skip**. It
+      # is not decoration: on a push to main `BASE` is `github.event.before`, so the classifier
+      # answers a real range, and a documentation-only push would otherwise skip the whole job.
+      # Measured before the clause was added: a push of one `docs/index.md` line answered
+      # `docs_only=true` and every step gate evaluated false, so a push to the protected branch
+      # ran LESS than a pull request to it. `main` is the one ref that must always be fully
+      # tested, and the ticket's rule is that a push is never gated.
+      #
+      # The classifier is taken from the BASE revision, never from this checkout, which is the pull
+      # request's own tree: a pull request that could edit the classifier could skip its own
+      # checks. Every way of not knowing answers `false`, and everything below runs.
+      - name: Is this change documentation-only?
+        id: decide
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || '' }}
+        run: |
+          cls="$RUNNER_TEMP/ci_docs_only.py"
+          rm -f "$cls"
+          if [ -z "$BASE" ] || ! git show "$BASE:scripts/ci_docs_only.py" > "$cls" 2>/dev/null; then
+            echo "heavy  <no classifier at the base revision '$BASE': cannot tell, so run>"
+            echo "docs_only=false"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -I "$cls" "$BASE" "$HEAD"
+
+      # oaf-kernel is private; a read-only deploy key on it is stored here as a secret.
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        uses: ./.github/actions/github-host-keys
+      # oaf-box is private too, and a deploy key opens one repository: its own key, for this job.
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        uses: ./.github/actions/oaf-box-key
+        with:
+          key: ${{ secrets.OAF_BOX_DEPLOY_KEY }}
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        run: uv python install 3.12
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        run: uv sync --frozen
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        run: uv run ruff check .
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        run: uv run ruff format --check .
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        run: uv run mypy src
+      # The conformance suites skip exactly two names (``real_only``, once per engine) and
+      # deselect exactly twenty-two (eleven per engine; see tests/conformance/conftest.py). Both
+      # numbers are in the line pytest prints, so a change to either shows up in this log rather
+      # than quietly.
+      - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
+        run: uv run pytest -q
+
+  # The box image, built the way a release builds it and then asked to check itself. Heavy: it
+  # needs a Docker daemon with BuildKit. Gated on the documentation-only decision (#698): an engine
+  # image cannot be swapped in place on a running install, so anything that might affect one is
+  # classified heavy, and this job runs.
+  image:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    name: image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      # oaf-box is private too, and a deploy key opens one repository: its own key, for this job.
+      - uses: ./.github/actions/oaf-box-key
+        with:
+          key: ${{ secrets.OAF_BOX_DEPLOY_KEY }}
+      # ``--ssh default`` forwards the agent for the length of one RUN; the key never reaches a
+      # layer, a file or this log.
+      - name: build
+        run: |
+          DOCKER_BUILDKIT=1 docker build --ssh default --ssh "box=$OAF_BOX_KEY_FILE" \
+            -f images/minimal/Dockerfile -t oaf-engines-minimal:ci .
+      - name: the image checks itself, on a read-only root
+        run: |
+          out=$(docker run --rm --read-only oaf-engines-minimal:ci --self-test)
+          test "$out" = "ok" || { echo "--self-test said: $out"; exit 1; }
+      - name: it has git, which the checkout and the tools run
+        run: |
+          docker run --rm --read-only --entrypoint git oaf-engines-minimal:ci --version
+      - name: it runs unprivileged
+        run: |
+          id=$(docker run --rm --read-only --entrypoint id oaf-engines-minimal:ci -u)
+          test "$id" = "10001" || { echo "the box ran as uid $id"; exit 1; }
+      # The knowledge ingestion target of the same file (oaf-engines#31): its task, parsers and
+      # embedding SDK import on a read-only root, unprivileged, and its entry point is the task.
+      - name: build the ingestion target
+        run: |
+          DOCKER_BUILDKIT=1 docker build --ssh default --ssh "box=$OAF_BOX_KEY_FILE" \
+            -f images/minimal/Dockerfile --target ingestion -t oaf-engines-ingestion:ci .
+      - name: the ingestion image imports its task, unprivileged, on a read-only root
+        run: |
+          out=$(docker run --rm --read-only --entrypoint python oaf-engines-ingestion:ci \
+            -c "import oaf_box.ingestion.task, pypdf, openai; print('ok')")
+          test "$out" = "ok" || { echo "the import check said: $out"; exit 1; }
+          id=$(docker run --rm --read-only --entrypoint id oaf-engines-ingestion:ci -u)
+          test "$id" = "10001" || { echo "the box ran as uid $id"; exit 1; }
+          entry=$(docker inspect --format '{{json .Config.Entrypoint}}' oaf-engines-ingestion:ci)
+          test "$entry" = '["python","-m","oaf_box.ingestion.task"]' || { echo "entry point: $entry"; exit 1; }
+      # Engine A's image: built, never pushed from here. It installs the coding CLI from the
+      # vendor's public package at the pinned version; its self-test checks the CLI is there and
+      # that the image carries no login state.
+      - name: build engine A
+        run: |
+          DOCKER_BUILDKIT=1 docker build --ssh default --ssh "box=$OAF_BOX_KEY_FILE" \
+            -f images/engine-a/Dockerfile -t oaf-engines-engine-a:ci .
+      - name: engine A's image checks itself, unprivileged, on a read-only root
+        run: |
+          out=$(docker run --rm --read-only oaf-engines-engine-a:ci --self-test)
+          test "$out" = "ok" || { echo "--self-test said: $out"; exit 1; }
+          id=$(docker run --rm --read-only --entrypoint id oaf-engines-engine-a:ci -u)
+          test "$id" = "10001" || { echo "the box ran as uid $id"; exit 1; }
+      # oaf-engines#133, under the hardening M10 gives a box: the real entry point, with a broker
+      # token in its environment and no files, so the harness waits. Meanwhile a process of the box
+      # user (an exec, as the agent's shell would be) must find no token in PID 1's environment and
+      # be refused the harness's, while the workspace snapshot's path, a container in the box's PID
+      # namespace reading /proc/1/root, still works. The token is random and only ever grepped for.
+      - name: engine A's box keeps the broker token from a process of its own user
+        run: |
+          set -euo pipefail
+          image=oaf-engines-engine-a:ci
+          token="bt_$(openssl rand -hex 16)"
+          harden=(--read-only --cap-drop ALL --security-opt no-new-privileges:true
+                  --tmpfs "/run/oaf:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=10001")
+          cid=$(docker run -d "${harden[@]}" -e OAF_BROKER_TOKEN="$token" "$image")
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          worker=""
+          for _ in $(seq 1 100); do
+            if docker exec "$cid" cat /proc/1/cmdline | tr '\0' ' ' | grep -q oaf_engines.harness.reaper; then
+              # The harness is PID 1's child; an exec's process has parent 0, so it is never picked.
+              worker=$(docker exec "$cid" sh -c 'for p in /proc/[0-9]*; do set -- $(cat "$p/stat" 2>/dev/null); [ "${4:-}" = 1 ] && echo "${p#/proc/}"; done | head -n1')
+              [ -n "$worker" ] && break
+            fi
+            sleep 0.2
+          done
+          test -n "$worker" || { echo "PID 1 never became the reaper with a harness child"; exit 1; }
+          # PID 1 is readable (the control: an environ read works at all) and holds no token.
+          docker exec "$cid" cat /proc/1/environ | tr '\0' '\n' | grep -q '^PATH=' \
+            || { echo "PID 1's environment could not be read"; exit 1; }
+          if docker exec "$cid" cat /proc/1/environ | grep -qF "$token"; then
+            echo "PID 1's environment holds the broker token"; exit 1
+          fi
+          # The harness holds it, and a process of the same user is refused its environment.
+          # The harness seals itself once its imports are done, before it reads or starts anything,
+          # so poll (bounded) until a read of its environment is refused. Refused, not gone: a
+          # harness that had exited would fail the read too, with another message. The message is
+          # cat's own and holds nothing read from the file.
+          err=""
+          for _ in $(seq 1 100); do
+            err=$(docker exec "$cid" cat "/proc/$worker/environ" 2>&1 >/dev/null || true)
+            case "$err" in *"Permission denied"*) break ;; esac
+            sleep 0.2
+          done
+          case "$err" in
+            *"Permission denied"*) ;;
+            *) echo "the harness's environment was never refused to a process of the box user: ${err:-it was read}"
+               docker logs "$cid" 2>&1 | tail -n 20
+               exit 1 ;;
+          esac
+          # The workspace snapshot's way in still works.
+          docker run --rm --pid "container:$cid" --user 10001 --cap-drop ALL \
+            --security-opt no-new-privileges:true --network none --entrypoint ls "$image" /proc/1/root/run/oaf \
+            >/dev/null || { echo "a capture container could not read /proc/1/root"; exit 1; }
+      - if: always()
+        run: docker image rm -f oaf-engines-minimal:ci oaf-engines-ingestion:ci oaf-engines-engine-a:ci || true

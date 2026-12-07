@@ -1,0 +1,77 @@
+{
+  "engines": [
+    {
+      "engine_id": "minimal",
+      "version": "0.1.0",
+      "image_digest": "sha256:unset-written-by-the-images-workflow",
+      "optional_events": ["run.llm_call.completed"],
+      "can_resume": true,
+      "supported_settings": [],
+      "supported_provider_protocols": [
+        "anthropic_messages",
+        "gemini",
+        "openai_chat"
+      ],
+      "needs_workspace": false,
+      "needs_git_checkout": false
+    },
+    {
+      "engine_id": "minimal",
+      "version": "0.2.0",
+      "image_digest": "sha256:unset-written-by-the-images-workflow",
+      "optional_events": ["run.llm_call.completed", "run.tool_call.completed"],
+      "can_resume": true,
+      "supported_settings": ["git"],
+      "supported_provider_protocols": [
+        "anthropic_messages",
+        "gemini",
+        "openai_chat"
+      ],
+      "needs_workspace": true,
+      "needs_git_checkout": true
+    },
+    {
+      "engine_id": "minimal",
+      "version": "0.3.0",
+      "image_digest": "sha256:unset-written-by-the-images-workflow",
+      "optional_events": ["run.llm_call.completed", "run.tool_call.completed"],
+      "can_resume": true,
+      "supported_settings": ["git", "memory.conversation"],
+      "supported_provider_protocols": [
+        "anthropic_messages",
+        "gemini",
+        "openai_chat"
+      ],
+      "needs_workspace": true,
+      "needs_git_checkout": true
+    },
+    {
+      "engine_id": "minimal",
+      "version": "0.4.0",
+      "image_digest": "sha256:unset-written-by-the-images-workflow",
+      "optional_events": ["run.llm_call.completed", "run.progress.reported", "run.tool_call.completed", "run.tool_call.started"],
+      "can_resume": true,
+      "supported_settings": ["git", "memory.conversation"],
+      "supported_provider_protocols": [
+        "anthropic_messages",
+        "gemini",
+        "openai_chat"
+      ],
+      "needs_workspace": true,
+      "needs_git_checkout": true
+    },
+    {
+      "engine_id": "engine_a.claude_code",
+      "version": "0.1.0",
+      "image_digest": "sha256:unset-written-by-the-images-workflow",
+      "optional_events": ["run.llm_call.completed", "run.progress.reported", "run.tool_call.completed", "run.tool_call.started"],
+      "can_resume": false,
+      "supported_settings": [],
+      "supported_provider_protocols": [
+        "anthropic_messages"
+      ],
+      "needs_workspace": true,
+      "needs_git_checkout": false
+    }
+  ]
+}

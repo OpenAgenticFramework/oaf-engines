@@ -1,0 +1,564 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""The step gate: the one way the coding CLI reaches the run's provider route.
+
+The CLI makes its model calls itself, so the engine cannot count them by calling the model the way
+the minimal engine does. It counts them here instead. The CLI's base-URL setting is this gate's
+loopback address; the gate forwards each call — path, query, body and the CLI's own headers, its
+credential swapped as below — to the run's provider broker route (``BoxRoute.base_url``) and
+streams the answer back as it arrives. So every model call still reaches only the broker, with the
+broker token (ADR 0019 rule 1, repo rule 1).
+
+**The broker token stays in the gate.** The CLI is given a token of its own, random per box
+(``cli_token``), as its API key; the gate accepts a request only with that token, drops it, and
+sends the broker token in its place. So the broker token is in no environment the CLI or the
+agent's shell commands can read, and a shell command that calls the broker directly holds nothing
+the broker accepts. What remains is a same-user process reading the engine's memory through
+``/proc`` (oaf-box#25, per-tool isolation inside a box).
+
+What the gate adds is the harness's step rule, the same as the minimal engine's:
+
+* **A step recorded before every model call** (``harness.record``). A ``POST /v1/messages`` is a
+  model call: the step is taken and ``run.llm_call.started`` sent through ``on_step`` *before* the
+  request is sent, so a call in flight when a box dies still counts on a restart.
+* **No model call past ``max_steps``.** With no step left the gate answers the CLI itself with a
+  non-retryable ``400 invalid_request_error`` and sends nothing; ``limit_hit`` tells the adapter
+  to end the run with ``limit_reached(max_steps)``. A retry the CLI makes after a provider error is
+  another model call, and so another step.
+* **No silent model switch** (ADR 0001 rule 6, design 6.4). A call naming any model but the pinned
+  one is refused locally and never forwarded. The adapter sets every model setting the CLI has to
+  the pinned model, so a refusal here means the CLI tried to pick another one by itself.
+
+* **The broker's max-spend refusal ends the run at its limit** (oaf-runner#73). The broker answers
+  a call over the run's ``max_spend`` ``403`` with the kernel error body
+  ``broker.max_spend_reached``. The answer goes back to the CLI as it came; ``spend_hit`` tells the
+  adapter to end the run with ``limit_reached(max_spend)``, and every later model call is refused
+  here and never sent. The code is read from the body: a ``403`` alone is also a provider refusing
+  its key.
+
+``POST /v1/messages/count_tokens`` is forwarded without a step: it counts a prompt and generates
+nothing. Paths are matched **exactly** after the target is parsed with ``httpx.URL``
+(``validated_target``); a target with a fragment, ``..``, ``;`` or an encoded ``.`` or ``/`` is
+refused, and the forwarded request is rebuilt from the validated path and query, never from the raw
+target. Every other request is answered ``404`` and never forwarded.
+
+**HTTP/1.1, one request per connection.** The CLI sends a JSON body with a length; the answer goes
+back chunked and the connection is closed after it, so no framing is ever guessed. Nothing here
+logs a header or a body: the request carries the broker token.
+"""
+
+import asyncio
+import dataclasses
+import hmac
+import json
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from http import HTTPStatus
+from typing import Any
+
+import httpx
+from pydantic import SecretStr
+
+from oaf_engines.engine_a.stream_map import usage_of
+from oaf_engines.minimal.engine import SPEND_REFUSED
+from oaf_engines.minimal.limits import StepBudget
+
+__all__ = [
+    "MAX_BODY_BYTES",
+    "GateCall",
+    "ModelGate",
+    "UsageReader",
+    "answer_usage",
+]
+
+#: The largest request body the gate reads. A model call with a long context is a few megabytes.
+MAX_BODY_BYTES = 64 * 1024 * 1024
+_MAX_HEADER_BYTES = 64 * 1024
+
+#: How long the gate waits for the provider's first byte, and between bytes of a stream. Generous:
+#: a long answer streams for minutes, and the run's own time limit is M09's to enforce.
+_READ_TIMEOUT_S = 600.0
+
+# Not forwarded in either direction: they describe one hop, or are rewritten by the gate. The
+# answer is relayed decoded (``aiter_bytes``), so its ``content-encoding`` is dropped with it, and
+# the request's ``accept-encoding`` so the provider has no reason to compress.
+_HOP_BY_HOP = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "host",
+        "content-length",
+        "accept-encoding",
+        "content-encoding",
+    }
+)
+
+_MESSAGES = "/v1/messages"
+_COUNT_TOKENS = "/v1/messages/count_tokens"
+#: The only paths the gate forwards, matched exactly: a model call, and a token count.
+ALLOWED_PATHS = frozenset({_MESSAGES, _COUNT_TOKENS})
+#: The only query parameters it forwards (the CLI marks beta requests with ``?beta=true``).
+ALLOWED_QUERY = frozenset({"beta"})
+# Never in a target the gate forwards, in any case: a parent segment, a path parameter, and the
+# encoded forms of ``.`` and ``/`` that an upstream may decode into one.
+_REFUSED_IN_TARGET = ("..", ";", "%2e", "%2f", "%5c", "\\")
+
+
+def validated_target(target: str) -> tuple[str, str] | None:
+    """``(path, query)`` for a target the gate may forward, or ``None``.
+
+    Parsed with ``httpx.URL``, the library that sends the forwarded request, so the path the gate
+    checks is the path it sends. Refused: a fragment, any of ``_REFUSED_IN_TARGET``, a path that is
+    not exactly one of ``ALLOWED_PATHS``, and a query parameter outside ``ALLOWED_QUERY``. The
+    forwarded request is rebuilt from the validated parts, never from the raw target.
+    """
+    lowered = target.lower()
+    if "#" in target or any(bad in lowered for bad in _REFUSED_IN_TARGET):
+        return None
+    try:
+        url = httpx.URL(target)
+    except (httpx.InvalidURL, ValueError):
+        return None
+    if url.fragment or url.host or url.scheme:
+        return None
+    path = url.path
+    if path not in ALLOWED_PATHS or url.raw_path.split(b"?", 1)[0].decode("ascii") != path:
+        return None
+    query = url.query.decode("ascii")
+    if query:
+        try:
+            names = {pair.split("=", 1)[0] for pair in query.split("&")}
+        except ValueError:
+            return None
+        if not names <= ALLOWED_QUERY:
+            return None
+    return path, query
+
+
+@dataclass(frozen=True)
+class GateCall:
+    """One model call the gate forwarded: the model it named and whether the provider answered.
+    Once a whole answer has passed through: how long it took and the token counts it carried
+    (``None`` while unknown)."""
+
+    model: str
+    ok: bool
+    status: int
+    latency_ms: int | None = None
+    usage: dict[str, Any] | None = None
+
+
+#: The longest single stream line the usage reader holds while waiting for its end. The lines
+#: that carry counts (``message_start``, ``message_delta``) are a few hundred bytes; a longer line
+#: is a content delta, skipped to its end without being kept.
+_LINE_BYTES = 64 * 1024
+#: How much of a whole (not streamed) answer is kept to read its counts from. A whole answer cut
+#: here does not parse, and its counts are reported unknown, never wrong.
+_WHOLE_BYTES = 16 * 1024 * 1024
+
+
+def _counted(event: Any) -> dict[str, Any] | None:
+    """The usage object a stream event carries: ``message_start`` (input) or ``message_delta``
+    (output, the final count)."""
+    if not isinstance(event, dict):
+        return None
+    if event.get("type") == "message_start":
+        message = event.get("message")
+        found = message.get("usage") if isinstance(message, dict) else None
+    elif event.get("type") == "message_delta":
+        found = event.get("usage")
+    else:
+        return None
+    return found if isinstance(found, dict) else None
+
+
+class UsageReader:
+    """The token counts in a provider answer, read **as it passes**, chunk by chunk.
+
+    A streamed answer is read line by line and only the latest counts are kept, so the final
+    ``message_delta`` count is found however long the answer is; nothing else of it is held. A
+    whole answer is kept (up to ``_WHOLE_BYTES``) and parsed at the end. Trace only: the broker's
+    record is the usage of record (ADR 0001 rule 7)."""
+
+    def __init__(self, content_type: str) -> None:
+        self._streamed = "text/event-stream" in content_type
+        self._raw: dict[str, Any] = {}
+        self._line = bytearray()
+        self._skipping = False
+        self._whole = bytearray()
+        self._whole_cut = False
+
+    def feed(self, chunk: bytes) -> None:
+        if not self._streamed:
+            room = _WHOLE_BYTES - len(self._whole)
+            self._whole += chunk[:room]
+            self._whole_cut = self._whole_cut or len(chunk) > room
+            return
+        while chunk:
+            newline = chunk.find(b"\n")
+            part, chunk = (chunk, b"") if newline < 0 else (chunk[:newline], chunk[newline + 1 :])
+            if not self._skipping:
+                self._line += part
+                if len(self._line) > _LINE_BYTES:
+                    self._line.clear()
+                    self._skipping = True
+            if newline >= 0:
+                if not self._skipping:
+                    self._take(bytes(self._line))
+                self._line.clear()
+                self._skipping = False
+
+    def _take(self, line: bytes) -> None:
+        if not line.startswith(b"data:"):
+            return
+        try:
+            found = _counted(json.loads(line[5:]))
+        except ValueError:
+            return
+        if found is not None:
+            self._raw.update(found)
+
+    def usage(self) -> dict[str, Any] | None:
+        if self._streamed:
+            if self._line and not self._skipping:
+                self._take(bytes(self._line))
+            return usage_of(self._raw)
+        if self._whole_cut:
+            return None
+        try:
+            whole = json.loads(bytes(self._whole))
+        except ValueError:
+            return None
+        found = whole.get("usage") if isinstance(whole, dict) else None
+        return usage_of(found) if isinstance(found, dict) else None
+
+
+def answer_usage(body: bytes, content_type: str) -> dict[str, Any] | None:
+    """The token counts in a whole answer body (``UsageReader`` fed once)."""
+    reader = UsageReader(content_type)
+    reader.feed(body)
+    return reader.usage()
+
+
+class _BadRequest(Exception):
+    pass
+
+
+class ModelGate:
+    """A loopback HTTP server between the CLI and the provider route. See the module docstring."""
+
+    def __init__(
+        self,
+        *,
+        upstream: str,
+        model: str,
+        budget: StepBudget,
+        on_step: Callable[[int], Awaitable[None]],
+        cli_token: SecretStr,
+        broker_token: SecretStr,
+        transport: httpx.AsyncBaseTransport | None = None,
+        on_answered: Callable[[GateCall], Awaitable[None]] | None = None,
+    ) -> None:
+        self._upstream = upstream.rstrip("/")
+        self._cli_token = cli_token
+        self._broker_token = broker_token
+        self._model = model
+        self._budget = budget
+        self._on_step = on_step
+        self._on_answered = on_answered
+        self._http = httpx.AsyncClient(
+            transport=transport,
+            timeout=httpx.Timeout(30.0, read=_READ_TIMEOUT_S),
+            follow_redirects=False,
+            trust_env=False,
+        )
+        self._server: asyncio.Server | None = None
+        #: Every model call forwarded, in order (count_tokens not included).
+        self.calls: list[GateCall] = []
+        #: Set once a model call was refused because no step was left.
+        self.limit_hit = False
+        #: Set once the broker refused a model call for the run's max spend.
+        self.spend_hit = False
+        #: Models the CLI named that are not the pinned one (refused, never forwarded).
+        self.refused_models: list[str] = []
+        self.url = ""
+
+    def _carries_cli_token(self, headers: list[tuple[str, str]]) -> bool:
+        """Whether the request carries this box's CLI token, as its key or a bearer token."""
+        expected = self._cli_token.get_secret_value().encode()
+        for name, value in headers:
+            lowered = name.lower()
+            offered = value.removeprefix("Bearer ") if lowered == "authorization" else value
+            if lowered in _CREDENTIAL_HEADERS and hmac.compare_digest(offered.encode(), expected):
+                return True
+        return False
+
+    async def start(self) -> str:
+        """Listen on a free loopback port; answer the base URL the CLI is given."""
+        self._server = await asyncio.start_server(
+            self._serve, host="127.0.0.1", port=0, limit=_MAX_HEADER_BYTES
+        )
+        port = self._server.sockets[0].getsockname()[1]
+        self.url = f"http://127.0.0.1:{port}"
+        return self.url
+
+    async def close(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+        await self._http.aclose()
+
+    # --- one connection ----------------------------------------------------------------------
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            try:
+                method, target, headers, body = await _read_request(reader)
+            except _BadRequest as bad:
+                await _answer_error(writer, 400, "invalid_request_error", str(bad))
+                return
+            await self._handle(writer, method, target, headers, body)
+        except (ConnectionError, asyncio.IncompleteReadError):
+            return
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (ConnectionError, OSError):
+                pass
+
+    async def _handle(
+        self,
+        writer: asyncio.StreamWriter,
+        method: str,
+        target: str,
+        headers: list[tuple[str, str]],
+        body: bytes,
+    ) -> None:
+        if not self._carries_cli_token(headers):
+            # Not the CLI of this box: nothing is forwarded and no step is taken.
+            await _answer_error(writer, 401, "authentication_error", "not this box's coding agent")
+            return
+        valid = validated_target(target)
+        if method != "POST" or valid is None:
+            await _answer_error(writer, 404, "not_found_error", "not a model call")
+            return
+        path, query = valid
+        is_call = path == _MESSAGES
+        forwarded = path + (f"?{query}" if query else "")
+        try:
+            named = json.loads(body).get("model")
+        except (ValueError, AttributeError):
+            await _answer_error(writer, 400, "invalid_request_error", "the body is not JSON")
+            return
+        if named != self._model:
+            self.refused_models.append(str(named))
+            await _answer_error(
+                writer,
+                400,
+                "invalid_request_error",
+                "this run is pinned to one model and the call named another",
+            )
+            return
+        if is_call and self.spend_hit:
+            # The broker refused the run's spend: no further call is sent or takes a step.
+            await _answer_error(
+                writer, 400, "invalid_request_error", "the run reached its max_spend limit"
+            )
+            return
+        if is_call:
+            # ``allows`` and ``take`` with no await between them: two calls in flight at once
+            # cannot both take the last step.
+            if not self._budget.allows():
+                self.limit_hit = True
+                await _answer_error(
+                    writer, 400, "invalid_request_error", "the run reached its max_steps limit"
+                )
+                return
+            self._budget.take()
+            await self._on_step(self._budget.used)
+        await self._forward(writer, method, forwarded, headers, body, is_call)
+
+    async def _forward(
+        self,
+        writer: asyncio.StreamWriter,
+        method: str,
+        forwarded: str,
+        headers: list[tuple[str, str]],
+        body: bytes,
+        is_call: bool,
+    ) -> None:
+        # The CLI's own token stops here: every credential header it sent is dropped and the
+        # broker token, which only the gate holds, is the one the broker gets.
+        sent = [
+            (name, value)
+            for name, value in headers
+            if name.lower() not in _HOP_BY_HOP and name.lower() not in _CREDENTIAL_HEADERS
+        ]
+        sent.append(("x-api-key", self._broker_token.get_secret_value()))
+        request = self._http.build_request(
+            method, f"{self._upstream}{forwarded}", headers=sent, content=body
+        )
+        started_at = time.monotonic()
+        try:
+            response = await self._http.send(request, stream=True)
+        except httpx.HTTPError as failure:
+            if is_call:
+                self.calls.append(GateCall(self._model, ok=False, status=502))
+            # The type only: an ``httpx`` exception renders its request, which holds the token.
+            await _answer_error(
+                writer,
+                502,
+                "api_error",
+                f"the provider route did not answer: {type(failure).__name__}",
+            )
+            return
+        try:
+            index = len(self.calls)
+            if is_call:
+                self.calls.append(
+                    GateCall(
+                        self._model, ok=response.status_code < 400, status=response.status_code
+                    )
+                )
+            head = [f"HTTP/1.1 {response.status_code} {_reason(response.status_code)}"]
+            for name, value in response.headers.multi_items():
+                if name.lower() not in _HOP_BY_HOP:
+                    head.append(f"{name}: {value}")
+            head += ["Transfer-Encoding: chunked", "Connection: close", "", ""]
+            writer.write("\r\n".join(head).encode("latin-1"))
+            counts = UsageReader(response.headers.get("content-type", ""))
+            refused = is_call and response.status_code == 403
+            error = bytearray()
+            async for chunk in response.aiter_bytes():
+                if chunk:
+                    if is_call:
+                        counts.feed(chunk)
+                    if refused and len(error) < _MAX_ERROR_BYTES:
+                        error += chunk[: _MAX_ERROR_BYTES - len(error)]
+                    writer.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                    await writer.drain()
+            writer.write(b"0\r\n\r\n")
+            await writer.drain()
+            if refused and _error_code(bytes(error)) == SPEND_REFUSED:
+                self.spend_hit = True
+            if is_call and response.status_code < 400:
+                # The whole answer has passed through: the call completed.
+                answered = dataclasses.replace(
+                    self.calls[index],
+                    latency_ms=int((time.monotonic() - started_at) * 1000),
+                    usage=counts.usage(),
+                )
+                self.calls[index] = answered
+                if self._on_answered is not None:
+                    await self._on_answered(answered)
+        except httpx.HTTPError:
+            # The stream broke after the head was sent: closing the connection is the only honest
+            # signal left, and the CLI reads it as a failed call.
+            return
+        finally:
+            await response.aclose()
+
+
+_CREDENTIAL_HEADERS = frozenset({"x-api-key", "authorization"})
+
+#: How much of a refused call's answer is read for its error code. A kernel error body is a few
+#: hundred bytes; anything longer is not one.
+_MAX_ERROR_BYTES = 16 * 1024
+
+
+def _error_code(body: bytes) -> str | None:
+    """The kernel error code of a refusal body (``{"error": {"code": …}}``), or ``None``."""
+    try:
+        error = json.loads(body).get("error")
+    except (ValueError, AttributeError):
+        return None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) else None
+
+
+def _reason(status: int) -> str:
+    try:
+        return HTTPStatus(status).phrase
+    except ValueError:
+        return "Unknown"
+
+
+async def _answer_error(
+    writer: asyncio.StreamWriter, status: int, error_type: str, message: str
+) -> None:
+    """An error in the provider's own shape, so the CLI reports it as it would the provider's."""
+    body = json.dumps({"type": "error", "error": {"type": error_type, "message": message}}).encode()
+    head = (
+        f"HTTP/1.1 {status} {_reason(status)}\r\n"
+        "Content-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        "Connection: close\r\n\r\n"
+    )
+    writer.write(head.encode("latin-1") + body)
+    await writer.drain()
+
+
+async def _read_request(
+    reader: asyncio.StreamReader,
+) -> tuple[str, str, list[tuple[str, str]], bytes]:
+    try:
+        raw = await reader.readuntil(b"\r\n\r\n")
+    except asyncio.LimitOverrunError:
+        raise _BadRequest("the request head is too large") from None
+    lines = raw.decode("latin-1").split("\r\n")
+    try:
+        method, target, _version = lines[0].split(" ", 2)
+    except ValueError:
+        raise _BadRequest("not an HTTP request") from None
+    if not target.startswith("/"):
+        raise _BadRequest("the target is not a path")
+    headers: list[tuple[str, str]] = []
+    for line in lines[1:]:
+        if not line:
+            continue
+        name, sep, value = line.partition(":")
+        if not sep:
+            raise _BadRequest("a header line has no colon")
+        headers.append((name.strip(), value.strip()))
+    fields = {name.lower(): value for name, value in headers}
+    if "chunked" in fields.get("transfer-encoding", "").lower():
+        body = await _read_chunked(reader)
+    else:
+        try:
+            length = int(fields.get("content-length", "0"))
+        except ValueError:
+            raise _BadRequest("the content length is not a number") from None
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise _BadRequest("the body is too large")
+        body = await reader.readexactly(length)
+    return method, target, headers, body
+
+
+async def _read_chunked(reader: asyncio.StreamReader) -> bytes:
+    body = bytearray()
+    while True:
+        size_line = await reader.readuntil(b"\r\n")
+        try:
+            size = int(size_line.split(b";", 1)[0].strip(), 16)
+        except ValueError:
+            raise _BadRequest("a chunk size is not a number") from None
+        if size == 0:
+            # Trailers, if any, end with an empty line.
+            while (await reader.readuntil(b"\r\n")) != b"\r\n":
+                pass
+            return bytes(body)
+        if len(body) + size > MAX_BODY_BYTES:
+            raise _BadRequest("the body is too large")
+        body += await reader.readexactly(size)
+        await reader.readexactly(2)

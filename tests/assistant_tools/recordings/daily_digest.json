@@ -1,0 +1,291 @@
+{
+ "description": "descriptions/daily_digest.md",
+ "turns": [
+  {
+   "tool_calls": [
+    {
+     "name": "recipes_find",
+     "arguments": {
+      "q": "run something every morning on a schedule"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "node_kinds_list",
+     "arguments": {
+      "group": "data"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_create",
+     "arguments": {
+      "name": "Daily digest",
+      "description": "The best articles of the day in one line."
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "start",
+      "kind": {
+       "slug": "trigger.schedule",
+       "version": 1
+      },
+      "mode": "all_items",
+      "settings": {
+       "time_zone": "Europe/Madrid",
+       "daily_at": "08:00"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "keep_good",
+      "kind": {
+       "slug": "data.filter",
+       "version": 1
+      },
+      "mode": "per_item",
+      "settings": {
+       "keep": "item.score >= 5"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "by_score",
+      "kind": {
+       "slug": "data.sort",
+       "version": 1
+      },
+      "mode": "all_items",
+      "settings": {
+       "key": "item.score",
+       "order": "desc"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "titles",
+      "kind": {
+       "slug": "data.aggregate",
+       "version": 1
+      },
+      "mode": "all_items",
+      "settings": {
+       "op": "list",
+       "value": "item.title"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "summary",
+      "kind": {
+       "slug": "data.set",
+       "version": 1
+      },
+      "mode": "per_item",
+      "settings": {
+       "fields": {
+        "fields": {
+         "line": "Top today: {{ item.list[0] }} ({{ size(item.list) }} worth reading)"
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "start",
+      "to_node": "keep_good"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "keep_good",
+      "to_node": "by_score"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "by_score",
+      "to_node": "titles"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "titles",
+      "to_node": "summary"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "item.score >= 5",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "score": {
+          "type": "number"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "item.score",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "score": {
+          "type": "number"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "item.title",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "score": {
+          "type": "number"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "Top today: {{ item.list[0] }} ({{ size(item.list) }} worth reading)",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "list": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_get",
+     "arguments": {
+      "workflow_id": "$WORKFLOW"
+     }
+    }
+   ]
+  },
+  {
+   "text": "The daily digest is built: it keeps articles scored 5 or more, best first, and writes one line."
+  }
+ ]
+}

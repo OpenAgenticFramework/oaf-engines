@@ -1,0 +1,303 @@
+{
+ "description": "descriptions/webhook_triage.md",
+ "turns": [
+  {
+   "tool_calls": [
+    {
+     "name": "recipes_find",
+     "arguments": {
+      "q": "answer a request sent to a webhook"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "node_kinds_list",
+     "arguments": {}
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_create",
+     "arguments": {
+      "name": "Webhook triage",
+      "description": "Urgent support requests go on call, the rest to the queue."
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "start",
+      "kind": {
+       "slug": "trigger.webhook",
+       "version": 1
+      },
+      "mode": "all_items",
+      "settings": {}
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "classify",
+      "kind": {
+       "slug": "data.set",
+       "version": 1
+      },
+      "mode": "per_item",
+      "settings": {
+       "fields": {
+        "fields": {
+         "urgent": "item.priority == 'high' || item.text.lower().contains('outage')"
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "is_urgent",
+      "kind": {
+       "slug": "logic.if",
+       "version": 1
+      },
+      "mode": "per_item",
+      "settings": {
+       "condition": "item.urgent"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "to_oncall",
+      "kind": {
+       "slug": "data.set",
+       "version": 1
+      },
+      "mode": "per_item",
+      "settings": {
+       "fields": {
+        "fields": {
+         "route": "'oncall'"
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_add_node",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "node_id": "to_queue",
+      "kind": {
+       "slug": "data.set",
+       "version": 1
+      },
+      "mode": "per_item",
+      "settings": {
+       "fields": {
+        "fields": {
+         "route": "'queue'"
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "start",
+      "to_node": "classify"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "classify",
+      "to_node": "is_urgent"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "is_urgent",
+      "to_node": "to_oncall",
+      "from_port": "true"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_connect_nodes",
+     "arguments": {
+      "workflow_id": "$WORKFLOW",
+      "from_node": "is_urgent",
+      "to_node": "to_queue",
+      "from_port": "false"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "item.priority == 'high' || item.text.lower().contains('outage')",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "text": {
+          "type": "string"
+         },
+         "priority": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "item.urgent",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "text": {
+          "type": "string"
+         },
+         "priority": {
+          "type": "string"
+         },
+         "urgent": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "'oncall'",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "text": {
+          "type": "string"
+         },
+         "priority": {
+          "type": "string"
+         },
+         "urgent": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_check_expression",
+     "arguments": {
+      "expression": "'queue'",
+      "scope_shape": {
+       "item": {
+        "type": "object",
+        "properties": {
+         "text": {
+          "type": "string"
+         },
+         "priority": {
+          "type": "string"
+         },
+         "urgent": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "workflows_get",
+     "arguments": {
+      "workflow_id": "$WORKFLOW"
+     }
+    }
+   ]
+  },
+  {
+   "text": "The webhook triage workflow is built: urgent requests go to on call, the rest to the queue."
+  }
+ ]
+}

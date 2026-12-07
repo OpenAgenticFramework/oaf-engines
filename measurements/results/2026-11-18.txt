@@ -1,0 +1,79 @@
+P3-6a (oaf-engines#4): engine A measurements, M07 open question 1
+==================================================================
+
+Where:   the runner host, 2026-11-18T22:03Z, from the tree committed with this file.
+CLI:     2.1.312, installed from the vendor's public package at that pinned version into a
+         per-run scratch directory (the same install the engine A image's first stage makes).
+Model:   a stub provider route behind the engine's real step gate, as an httpx transport. No key
+         of any kind: the "broker token" is planted, and every request reached the route with it
+         and nothing else. A run with a real tenant key stays with the phase 3 exit run (glue#79).
+Scripts: measurements/engine_a_resume.py, measurements/engine_a_events.py (stub_provider.py).
+Cleanup: the scratch directory, the CLI install and every box directory were removed afterwards.
+
+Answer
+------
+can_resume: FALSE for engine_a.claude_code@0.1.0.
+  * The CLI keeps its session transcript under HOME, which the engine puts on the box's tmpfs,
+    outside the workspace M10 snapshots (R1). A fresh box with the saved workspace and a new HOME
+    has nothing to continue: the CLI answers an error result and makes no model call (R2).
+  * Given box 1's transcript as well, the CLI does continue the session, with box 1's whole
+    conversation in front of the model, the same session id and the same answer (R3); a box killed
+    inside a running tool call also resumes, and the CLI writes that call's result as the killed
+    command's failure ("Exit code 137"), so whatever it was waiting for is lost (R4).
+  * Negative controls: a removed transcript is refused (N1), but a transcript truncated mid-line
+    (N2), one with a line that is not JSON (N3) and one whose text was edited (N4) are all resumed
+    without complaint. The CLI does not check its own transcript.
+  * So a resumable engine A needs (a) the transcript carried in the snapshot, (b) a digest of it
+    that the engine holds outside the box and checks before resuming, and (c) the waited-for
+    answer delivered as a new turn, because the CLI records the waiting call as failed. That is a
+    new engine version; until then engine A keeps its box while it waits (M09 Waiting), and
+    `resume` is not implemented.
+
+optional_events: run.llm_call.completed, run.progress.reported, run.tool_call.started,
+                 run.tool_call.completed.
+  * llm_call.completed: every answered model call is one assistant message in the stream (S1), but
+    the stream shows message_start's partial output count, not the final one (S2). The engine
+    therefore reports the call from the step gate, which reads the whole answer: the pinned pair,
+    the time the answer took and the final counts (E1).
+  * progress.reported: the stream has no progress line of its own (S5); it comes from the
+    toolset's report_progress (E1).
+  * tool_call.started / completed: the stream pairs every tool call with its result, the CLI's own
+    tools included (S3), but the CLI's own tools carry no platform tool id or schema version (S4),
+    which these events must carry. They are supplied for the agent's pinned tools, which run
+    through the toolset (and are checked by the conformance suite); the CLI's own tool calls stay
+    log lines.
+  * With none declared, none is sent, and run.llm_call.started is still sent before every call (E2).
+
+run.llm_call.started (always allowed; oaf-kernel#178) is sent by both engines before every model
+call, and a resumed box counts its steps from it (plus any older oaf.step markers).
+
+A FAIL below is a claim about the CLI that did not hold, which is the finding, not a broken run:
+R2 and N2-N4 are why can_resume is false, S2 is why the gate is the source of the counts.
+
+Output, as printed
+------------------
+== engine A resume, CLI 2.1.312
+PASS  R1 box 1 ran and its transcript is under HOME, not in the workspace  -- result ok=True text='Noted.'; transcripts under HOME: 1, in workspace: 0
+FAIL  R2 a fresh box with the saved workspace and a new HOME continues the session  -- result ok=False text=''; model calls made: 0
+PASS  R3 a fresh box with the saved workspace and the carried transcript continues the session with box 1's conversation, and answers the same word  -- result ok=True text='PLANTED-ORCHID-7'; box 1's tool call in the request: True; session id kept: True
+PASS  R4 a box killed inside a running tool call resumes from its carried transcript  -- killed: True; result ok=True text='PLANTED-ORCHID-7'; the waiting call in the request: True; its result as the CLI wrote it: "Exit code 137"
+PASS  N1 transcript removed: does not continue box 1's conversation  -- result ok=False text=''; box 1's tool call in the request: False; tampered word answered: False
+FAIL  N2 transcript truncated mid-line: does not continue box 1's conversation  -- result ok=True text='PLANTED-ORCHID-7'; box 1's tool call in the request: True; tampered word answered: False
+FAIL  N3 a transcript line replaced with bytes that are not JSON: does not continue box 1's conversation  -- result ok=True text='PLANTED-ORCHID-7'; box 1's tool call in the request: True; tampered word answered: False
+FAIL  N4 a message's text changed in valid JSON: does not continue box 1's conversation  -- result ok=True text='PLANTED-TAMPER-9'; box 1's tool call in the request: True; tampered word answered: True
+PASS  every model call reached the route with the broker token only  -- 8 requests
+== engine A resume, CLI 2.1.312: 5 PASS / 4 FAIL
+resume rc=1
+
+== engine A optional events, CLI 2.1.312
+      run: finished; model calls 3, answered 3; stream lines 7; line types ['assistant/', 'result/success', 'system/init', 'user/']
+PASS  S1 every answered model call is one assistant message with the model and token counts  -- assistant messages 3, answered calls 3, with model and counts 3
+FAIL  S2 the stream's counts for a call are the provider's final ones  -- final output count shown for 0 of 3 calls ([1, 1, 1])
+PASS  S3 every tool call in the stream has its result with the same id, own tools included  -- tool calls {'toolu_progress': 'mcp__oaf__report_progress', 'toolu_shell': 'Bash'}; results for ['toolu_progress', 'toolu_shell']
+PASS  S4 the CLI's own tool calls carry no platform tool id or schema version  -- fields of a shell call: ['id', 'input', 'name', 'type']
+PASS  S5 the stream has no progress line of its own  -- line types: ['assistant', 'result', 'system', 'user']
+PASS  E1 all declared: started before every call, completed after each answered call with the final counts, and the agent's progress report  -- started 3, completed 3, in order True, final counts True, progress [{'message': 'halfway there'}]
+PASS  E2 none declared: no optional event, and run.llm_call.started still before every call  -- event types ['run.engine.finished', 'run.engine.started', 'run.llm_call.started', 'run.log.appended', 'run.output.produced']
+PASS  every model call reached the route with the broker token only  -- 3 requests
+== engine A optional events, CLI 2.1.312: 7 PASS / 1 FAIL
+events rc=1

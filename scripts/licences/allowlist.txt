@@ -1,0 +1,30 @@
+# Licences a runtime dependency may carry (ADR 0010 as amended; glue#114, glue#121, glue#587).
+# One SPDX identifier per line, then where it is allowed, then optionally which packages:
+#   <SPDX id> all|agpl [pkg,pkg]
+#   all   every repository
+#   agpl  the AGPL-3.0 repositories only. Every repository is Apache-2.0 from glue#587, so no
+#         entry uses this scope today; the scope is kept because the checker is shared and a
+#         future AGPL repository would need it.
+#   pkg   when present, the entry covers ONLY these distributions, compared as PEP 503
+#         normalises names. Anything else carrying that licence is refused.
+# MIT-0 allowed, ruled by the maintainer 2026-11-01 (e.g. cffi via cryptography; ADR 0010 amendment).
+# MPL-2.0 is for unmodified dependencies.
+#
+# LGPL-3.0 is admitted for psycopg ONLY, by name, ruled by the maintainer 2026-11-27 (glue#587). The LGPL
+# permits use from software under any licence, including Apache-2.0, provided the library is
+# unmodified and the recipient can replace it; oaf-kernel's THIRD_PARTY_NOTICES.md records both.
+# Naming the two distributions rather than admitting the licence as a class is deliberate: a
+# second LGPL dependency then has to be argued for, instead of arriving green.
+# Changing this file is a licence decision (the owner's), and the workflow embeds it:
+#   python3 -I scripts/licences/gen_reusable.py > .github/workflows/licences-reusable.yml
+MIT                 all
+MIT-0               all
+ISC                 all
+BSD-2-Clause        all
+BSD-3-Clause        all
+Apache-2.0          all
+MPL-2.0             all
+PSF-2.0             all
+0BSD                all
+LGPL-3.0-only       all   psycopg,psycopg-binary
+LGPL-3.0-or-later   all   psycopg,psycopg-binary
