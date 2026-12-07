@@ -76,7 +76,7 @@ oaf-engine = "oaf_engines.harness.main:main"
 # library the assistant's workflow exit test runs against (oaf-engines#5), ``run.llm_call.started``
 # (oaf-kernel#178) and phase 3 wave 0's full M07 conformance suite, the M09 fake's ledger and
 # approval gate, and ``FakeBox`` (oaf-kernel#166).
-oaf-kernel = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git", rev = "d5ae7535cd2aca3a85b71d1d4375c321a78149df" }
+oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "d5ae7535cd2aca3a85b71d1d4375c321a78149df" }
 # The same way, and for the same reason (SPEC open question 4): oaf-box main at oaf-box#41's merge,
 # knowledge ingestion as a system run (``python -m oaf_box.ingestion.task``, which the ingestion
 # image runs, oaf-engines#31), on top of the signed ``oaf/assistant`` package with the workflow
@@ -211,7 +211,7 @@ oaf-kernel = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git",
 # an "unknown outcome, check before retrying" result instead of ending the box, and every exit 70
 # writes its code and reason to the run log first. It pinned kernel 734d221, and the override below
 # put a84cbd4 (oaf-kernel#310, additive on 16c1ddf) in its place.
-oaf-box = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-box.git", rev = "6d2d26798e78d37498ee2013d023190f1da2367c" }
+oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "6d2d26798e78d37498ee2013d023190f1da2367c" }
 
 [tool.uv]
 # oaf-box pins oaf-kernel without this package's extras. Two git URLs for one package cannot both
@@ -222,7 +222,7 @@ oaf-box = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-box.git", rev =
 # so the images were right and the file was lying -- which is worse than a mismatch that fails,
 # because nothing surfaced it. `tests/minimal/test_kernel_pin.py` now fails when they disagree.
 override-dependencies = [
-    "oaf-kernel[openai,anthropic,google-genai] @ git+ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git@d5ae7535cd2aca3a85b71d1d4375c321a78149df",
+    "oaf-kernel[openai,anthropic,google-genai] @ git+https://github.com/OpenAgenticFramework/oaf-kernel.git@d5ae7535cd2aca3a85b71d1d4375c321a78149df",
 ]
 
 [dependency-groups]
