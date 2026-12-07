@@ -45,8 +45,10 @@ def test_only_a_private_or_missing_package_may_be_pushed_to(
 def test_both_image_jobs_ask_before_they_push() -> None:
     workflow = (SCRIPT.parent.parent / "workflows" / "images.yml").read_text("utf-8")
     for package in ("oaf-engines-minimal", "oaf-engines-engine-a"):
-        check = max(workflow.find(f"package_visibility.py {package}"),
-                    workflow.find(f"package_visibility.py --public {package}"))
+        check = max(
+            workflow.find(f"package_visibility.py {package}"),
+            workflow.find(f"package_visibility.py --public {package}"),
+        )
         push = workflow.index(f"image=ghcr.io/openagenticframework/{package}")
         assert check < push, f"{package} is pushed before its visibility is checked"
 
@@ -76,6 +78,6 @@ def test_only_the_minimal_image_is_published_and_engine_a_stays_private() -> Non
     assert workflow.count("package_visibility.py --public oaf-engines-minimal") == 2
     assert "package_visibility.py --public oaf-engines-engine-a" not in workflow
     assert "package_visibility.py oaf-engines-engine-a" in workflow
-    engine_a = workflow[workflow.index("package_visibility.py oaf-engines-engine-a"):]
+    engine_a = workflow[workflow.index("package_visibility.py oaf-engines-engine-a") :]
     assert 'echo "anonymous pull refused ($code): private"' in engine_a
     assert '200) echo "the image is publicly readable"; exit 1' in engine_a
