@@ -21,7 +21,8 @@ oaf-engine = "oaf_engines.harness.main:main"
 
 [tool.uv.sources]
 # Pinned by revision, not by tag: a tag can be moved and a box image is built from this pin. This
-# is oaf-kernel main at 443947b: the commit the public oaf-kernel is seeded from, so a public install
+# is oaf-kernel main at d5ae753: the public oaf-kernel's first commit (the same tree as 443947b),
+# so a public install
 # can resolve it (since dbdccff: docs, CI, and licence headers plus one reflowed comment under src/,
 # no code change). Before it,
 # dbdccff (oaf-kernel#354, OpenAgenticFramework#788: a recipe for posting from an unattended workflow, and output.webhook says it cannot run). Before it, 562ad87 (oaf-kernel#353, OpenAgenticFramework#769: a refused quick agent names its step, setting and rule, and agent.quick's settings say to leave them out; on top of a2efceb, oaf-kernel#352, OpenAgenticFramework#768: a webhook's body is one item). Before it, 3db0f61 (oaf-kernel#351, oaf-kernel#349: a recipe search reads a request's direction from its verb, so asking to call an API never answers the webhook recipe first, in English or Spanish). Before it, 73da904 (oaf-kernel#348, OpenAgenticFramework#743: the recipe catalogue, M08 listRecipes and the tool recipes.find; it carries 0cda298 and b3a52f7 too). Before it, 7d21bf0 (oaf-kernel#341, oaf-kernel#340: a tool's top-level oneOf/anyOf/allOf/enum/const/not is stripped in the OpenAI and Gemini adapters and moved into the tool description, so an agent pinning http.get, http.request or github.find_by_marker can run on those providers at all -- the provider answered 400 before the agent loop started. anthropic and bedrock still send the schema verbatim, on purpose). On top of ece1777 (oaf-kernel#342, OpenAgenticFramework#733: agent.quick states QuickAgent's fields and a refused setting names the field). Before it, c498c2a (oaf-kernel#336, OpenAgenticFramework#628: a step after a mapped edge reads the mapping's keys; oaf-kernel#333, OpenAgenticFramework#671 slice 1b: secret assignments, enforced; oaf-kernel#335 CLA auto-sign). Before it, 053893b (oaf-kernel#321, OpenAgenticFramework#671: a step carries its routes). On top of 3b18bc1 (oaf-kernel#318, OpenAgenticFramework#653: the assistant's tool list
@@ -75,7 +76,7 @@ oaf-engine = "oaf_engines.harness.main:main"
 # library the assistant's workflow exit test runs against (oaf-engines#5), ``run.llm_call.started``
 # (oaf-kernel#178) and phase 3 wave 0's full M07 conformance suite, the M09 fake's ledger and
 # approval gate, and ``FakeBox`` (oaf-kernel#166).
-oaf-kernel = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git", rev = "443947b0a5b45bcf7f276e1d4842c8cd3ebd93ef" }
+oaf-kernel = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git", rev = "d5ae7535cd2aca3a85b71d1d4375c321a78149df" }
 # The same way, and for the same reason (SPEC open question 4): oaf-box main at oaf-box#41's merge,
 # knowledge ingestion as a system run (``python -m oaf_box.ingestion.task``, which the ingestion
 # image runs, oaf-engines#31), on top of the signed ``oaf/assistant`` package with the workflow
@@ -156,9 +157,9 @@ oaf-kernel = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git",
 # validation handler, which this engine's own reason line cannot distinguish. The measurement
 # behind it is on oaf-engines#49 and glue#76, not here: a pin comment cannot carry a field report
 # a reader of this file is able to check.
-# Now oaf-box main at 555f82b: the commit the public oaf-box is seeded from. It differs from v0.3.1
-# only in docs, CI and its own kernel pin (oaf-box#135, to 443947b), so the box source is the signed
-# release's source. Kernel 443947b. Before it, 7f09bad, the commit the signed oaf-box release v0.3.1 was cut from
+# Now oaf-box main at 6d2d267: the public oaf-box, whose tree is 555f82b with its kernel pin at d5ae753.
+# 555f82b differs from v0.3.1 only in docs, CI and its own kernel pin, so the box source is the signed
+# release's source. Kernel d5ae753. Before it, 7f09bad, the commit the signed oaf-box release v0.3.1 was cut from
 # (oaf-box#131: every published box image carries its revision label; oaf-box#129 moved
 # oaf/builtin to 0.1.4 and oaf/assistant to 0.13.0; oaf-box#130 re-pinned its kernel to 73da904,
 # the post-rewrite address of the same commit). Kernel 73da904, overridden to dbdccff
@@ -210,7 +211,7 @@ oaf-kernel = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git",
 # an "unknown outcome, check before retrying" result instead of ending the box, and every exit 70
 # writes its code and reason to the run log first. It pinned kernel 734d221, and the override below
 # put a84cbd4 (oaf-kernel#310, additive on 16c1ddf) in its place.
-oaf-box = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-box.git", rev = "555f82bcbc4ebaf3c87e284544a3f577757d5000" }
+oaf-box = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-box.git", rev = "6d2d26798e78d37498ee2013d023190f1da2367c" }
 
 [tool.uv]
 # oaf-box pins oaf-kernel without this package's extras. Two git URLs for one package cannot both
@@ -221,7 +222,7 @@ oaf-box = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-box.git", rev =
 # so the images were right and the file was lying -- which is worse than a mismatch that fails,
 # because nothing surfaced it. `tests/minimal/test_kernel_pin.py` now fails when they disagree.
 override-dependencies = [
-    "oaf-kernel[openai,anthropic,google-genai] @ git+ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git@443947b0a5b45bcf7f276e1d4842c8cd3ebd93ef",
+    "oaf-kernel[openai,anthropic,google-genai] @ git+ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git@d5ae7535cd2aca3a85b71d1d4375c321a78149df",
 ]
 
 [dependency-groups]
