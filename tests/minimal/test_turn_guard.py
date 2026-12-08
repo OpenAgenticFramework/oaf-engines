@@ -74,15 +74,70 @@ def test_reading_a_failed_test_run_starts_the_edit_budget() -> None:
     assert guard.admit("workflows.set_mapping", {}) is not None
 
 
+def _passed_run(run_id: str, started: str | None = None) -> ToolResult:
+    run = {
+        "id": run_id,
+        "started_at": started,
+        "test": True,
+        "status": "succeeded",
+        "definition": {"kind": "workflow", "id": WF},
+    }
+    return ToolResult(output={"run": run}, untrusted=True)
+
+
+def test_building_after_a_passing_test_is_not_budgeted() -> None:
+    """Measured: an agent's test passed, then the nine edits that built its workflow were counted
+    from that test request and the last one was refused, and the model stopped to ask how to go
+    on. A test request, or a test that passed, does not make the turn a fixing one."""
+    guard = TurnGuard()
+    assert guard.admit("agents.request_test_run", {"agent_id": "agt_x"}) is None
+    guard.annotate("runs.get", {}, _passed_run("run_1", "2026-11-28T10:01:00Z"))
+    for n in range(3 * TURN_DRAFT_EDIT_BUDGET):
+        assert guard.admit("workflows.add_node", {"node_id": f"n{n}"}) is None
+
+
+def test_a_pass_after_a_failure_ends_the_fixing_budget() -> None:
+    """A test that passed with output that is still wrong may be fixed: the edit count starts
+    again, and only a new failure starts it counting."""
+    guard = TurnGuard(edit_budget=1)
+    guard.annotate(
+        "runs.get", {}, _failed_run("run_1", "step.timeout", started="2026-11-28T10:01Z")
+    )
+    assert guard.admit("agents.update_draft", {}) is None
+    assert guard.admit("agents.update_draft", {}) is not None
+    guard.annotate("runs.get", {}, _passed_run("run_2", "2026-11-28T10:02Z"))
+    assert guard.admit("agents.update_draft", {}) is None
+    assert guard.admit("agents.update_draft", {}) is None
+    guard.annotate(
+        "runs.get", {}, _failed_run("run_3", "step.timeout", started="2026-11-28T10:03Z")
+    )
+    assert guard.admit("agents.update_draft", {}) is None
+    assert guard.admit("agents.update_draft", {}) is not None
+
+
+def test_re_reading_an_older_pass_keeps_the_fixing_budget() -> None:
+    guard = TurnGuard(edit_budget=1)
+    guard.annotate(
+        "runs.get", {}, _failed_run("run_2", "step.timeout", started="2026-11-28T10:02Z")
+    )
+    guard.annotate("runs.get", {}, _passed_run("run_1", "2026-11-28T10:01Z"))
+    guard.annotate("runs.get", {}, _passed_run("run_0", None))
+    assert guard.admit("agents.update_draft", {}) is None
+    assert guard.admit("agents.update_draft", {}) is not None
+
+
 def test_the_ninth_edit_and_the_fourth_test_request_are_refused() -> None:
     guard = TurnGuard()
     assert guard.admit("workflows.request_test_run", {"workflow_id": WF}) is None
+    guard.annotate("runs.get", {}, _failed_run("run_1", "step.timeout"))
     for n in range(TURN_DRAFT_EDIT_BUDGET):
         assert guard.admit("workflows.add_node", {"node_id": f"n{n}"}) is None
     refused = guard.admit("workflows.set_mapping", {})
     assert refused is not None and refused.error is not None
     assert refused.error.code == BUDGET_CODE
-    assert "ask how they want to go on" in refused.error.message
+    message = refused.error.message
+    assert "what is still wrong" in message and "ask whether to go on" in message
+    assert "how they want to go on" not in message
     for _ in range(TURN_TEST_RUN_BUDGET - 1):
         assert guard.admit("workflows.request_test_run", {"workflow_id": WF}) is None
     asked = guard.admit("agents.request_test_run", {"agent_id": "agt_x"})
@@ -98,13 +153,16 @@ def test_a_new_turn_has_a_new_budget() -> None:
     guard = TurnGuard(edit_budget=1, test_budget=1)
     assert guard.admit("workflows.request_test_run", {}) is None
     assert guard.admit("workflows.request_test_run", {}) is not None
+    guard.annotate("runs.get", {}, _failed_run("run_1", "step.timeout"))
     assert guard.admit("agents.update_draft", {}) is None
     assert guard.admit("agents.update_draft", {}) is not None
     guard.restart()
-    # A new turn is building again until it tests.
+    # A new turn is building again until it reads a failed test.
     assert guard.admit("agents.update_draft", {}) is None
     assert guard.admit("agents.update_draft", {}) is None
     assert guard.admit("workflows.request_test_run", {}) is None
+    assert guard.admit("agents.update_draft", {}) is None
+    guard.annotate("runs.get", {}, _failed_run("run_2", "step.timeout"))
     assert guard.admit("agents.update_draft", {}) is None
     assert guard.admit("agents.update_draft", {}) is not None
 
@@ -238,8 +296,8 @@ def test_replacing_a_node_the_platform_refused_is_not_churn() -> None:
     assert removed_again.output is not None
     assert removed_again.output[NOTE_FIELD] == (
         "you added node classify earlier in this turn and have now removed it again. Do not add "
-        "it back in this turn: stop, tell the person what you are trying to fix, and ask how to "
-        "go on."
+        "it back in this turn: stop, tell the person what you are trying to fix, and ask whether "
+        "to go on."
     )
 
 
@@ -281,17 +339,18 @@ IDENTITY = "sha256:" + "d4" * 32
 CONVERSATION = "asc_01JD00000000000000000000AB"
 ADD = "workflows.add_node"
 TEST = "workflows.request_test_run"
+READ = "runs.get"
 NOW = datetime(2026, 11, 28, tzinfo=UTC)
 
 
-def _descriptor(tool_id: str) -> ToolDescriptor:
+def _descriptor(tool_id: str, effect: str = "write_act") -> ToolDescriptor:
     return ToolDescriptor(
         tool_id=tool_id,
         name=tool_id,
         schema_version=1,
         input_schema={"type": "object"},
         output_schema={"type": "object"},
-        effect="write_act",
+        effect=effect,  # type: ignore[arg-type]
         source="extension",
         package=ASSISTANT_PACKAGE,
         package_version=VERSION,
@@ -299,7 +358,7 @@ def _descriptor(tool_id: str) -> ToolDescriptor:
     )
 
 
-DESCRIPTORS = (_descriptor(ADD), _descriptor(TEST))
+DESCRIPTORS = (_descriptor(ADD), _descriptor(TEST), _descriptor(READ, "read"))
 
 
 def _pin(tool_id: str) -> ToolPin:
@@ -357,12 +416,14 @@ class Executor:
 
     async def execute(self, call: ToolCall) -> ToolResult:
         self.calls.append(call)
+        if call.tool_id == READ:
+            return _failed_run(f"run_{len(self.calls)}", "step.timeout")
         return OK
 
 
 class Model:
-    """Asks for a test run, then adds nodes until a call is refused with the budget code, then
-    answers; once per input. The test request answers ``waiting_for_approval``."""
+    """Asks for a test run, reads it failed, then adds nodes until a call is refused with the
+    budget code, then answers; once per input."""
 
     def __init__(self) -> None:
         self.n = 0
@@ -376,8 +437,11 @@ class Model:
                     self.refusals.append(json.loads(part.content))
                     return answer("I made the changes I could; how should I go on?")
         self.n += 1
+        called = [p.name for m in req.messages for p in m.parts if isinstance(p, ToolCallPart)]
         if last.role != "tool":
             name, arguments = TEST, {"workflow_id": WF}
+        elif called[-1] == wire_name(TEST):
+            name, arguments = READ, {"run_id": "run_1"}
         else:
             name, arguments = ADD, {"workflow_id": WF, "node_id": f"n{self.n}", "kind": "x"}
         return ChatResponse(
@@ -418,11 +482,12 @@ async def test_an_assistant_turn_makes_at_most_eight_edits_and_each_input_gets_i
 
     await built.start(spec, sink, inputs)
 
-    # Per input: one test request, then the budget's edits; the edit past it never made.
+    # Per input: one test request, its failed run read, then the budget's edits; the edit past
+    # it never made.
     adds = [c for c in executor.calls if c.tool_id == ADD]
     assert len(adds) == 2 * TURN_DRAFT_EDIT_BUDGET
-    assert len(executor.calls) == 2 * (TURN_DRAFT_EDIT_BUDGET + 1)
-    assert len(ledger.begun) == len(executor.calls)
+    assert len(executor.calls) == 2 * (TURN_DRAFT_EDIT_BUDGET + 2)
+    assert len(ledger.begun) == 2 * (TURN_DRAFT_EDIT_BUDGET + 1)
     assert len(model.refusals) == 2
     assert all(r["error"]["code"] == BUDGET_CODE for r in model.refusals)
     refused_lines = [

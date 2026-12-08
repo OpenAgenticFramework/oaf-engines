@@ -446,16 +446,17 @@ async def test_a_test_run_input_too_large_to_store_is_refused_before_the_ledger(
 
 async def test_a_refused_test_run_request_is_not_counted_as_the_turns_test_run():
     """The turn guard counts test runs per turn (OpenAgenticFramework#637). A request refused for
-    its size was never made, so it must not use the turn's test run or start its edit limit."""
+    its size was never made, so it must not use the turn's test run."""
     seen: dict[str, Any] = {}
     await _ask_test_run({"csv": "x" * 70_000}, seen)
     guard = seen["engine"]._turn_guard
     assert guard is not None
     assert (guard._tests, guard._fixing) == (0, False)
-    # The control: a request that is made does count.
+    # The control: a request that is made does count. It does not start the edit limit: only a
+    # failed test run read back does.
     seen = {}
     await _ask_test_run({"csv": "small"}, seen)
-    assert (seen["engine"]._turn_guard._tests, seen["engine"]._turn_guard._fixing) == (1, True)
+    assert (seen["engine"]._turn_guard._tests, seen["engine"]._turn_guard._fixing) == (1, False)
 
 
 async def test_without_the_refusal_the_oversized_request_reaches_the_ledger_and_ends_the_run():
