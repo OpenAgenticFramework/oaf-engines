@@ -157,8 +157,8 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # validation handler, which this engine's own reason line cannot distinguish. The measurement
 # behind it is on oaf-engines#49 and glue#76, not here: a pin comment cannot carry a field report
 # a reader of this file is able to check.
-# Now oaf-box main at 62b5d67, the commit the signed release v0.7.0 was cut from (oaf/assistant
-# 0.19.0). Kernel d5ae753. Before it, bacfd0c (v0.6.0); before that, ecddf53 (v0.5.0); before that, 95fcda5 (v0.4.0, oaf/assistant 0.15.0); before that, eefc1d4: the public oaf-box with its kernel pin at d5ae753 over https
+# Now oaf-box main at 87f75f6, the commit the signed release v0.7.1 was cut from (oaf/assistant
+# 0.20.0). Kernel d5ae753. Before it, 62b5d67 (v0.7.0); before that, bacfd0c (v0.6.0); before that, ecddf53 (v0.5.0); before that, 95fcda5 (v0.4.0, oaf/assistant 0.15.0); before that, eefc1d4: the public oaf-box with its kernel pin at d5ae753 over https
 # (6d2d267 before that, the same tree with an ssh:// pin).
 # 555f82b differs from v0.3.1 only in docs, CI and its own kernel pin, so the box source is the signed
 # release's source. Kernel d5ae753. Before it, 7f09bad, the commit the signed oaf-box release v0.3.1 was cut from
@@ -213,7 +213,7 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # an "unknown outcome, check before retrying" result instead of ending the box, and every exit 70
 # writes its code and reason to the run log first. It pinned kernel 734d221, and the override below
 # put a84cbd4 (oaf-kernel#310, additive on 16c1ddf) in its place.
-oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "62b5d676ebd4c88529ef79008025005ff1d6a906" }
+oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "87f75f6038aaded1e5ef5530dbecafb764aa0127" }
 
 [tool.uv]
 # oaf-box pins oaf-kernel without this package's extras. Two git URLs for one package cannot both
