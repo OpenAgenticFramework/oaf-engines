@@ -12,14 +12,18 @@ the unit ``max_steps`` already counts per (M07 rule 2).
 1. **A budget per turn.** At most ``TURN_TEST_RUN_BUDGET`` test-run requests
    (``TURN_TEST_RUN_TOOLS`` without ``action_id``: the call that asks; the call that carries out an
    approved action is that same test run), and at most ``TURN_DRAFT_EDIT_BUDGET`` calls of
-   ``TURN_DRAFT_EDIT_TOOLS`` **once the turn is fixing**: from its first test-run request, or from
-   the first failed test run it reads with ``runs.get``. Building before that is not counted: the
+   ``TURN_DRAFT_EDIT_TOOLS`` **once the turn is fixing**: from the first failed test run it reads
+   with ``runs.get``, until it reads a test run that passed after it. Building is not counted: the
    three recorded sample builds make 7 to 9 edits in their one turn, and a budget of 8 from the
-   first edit refused two of them. The loop this exists for is test, fail, change, test; its edits
-   all come after a test. A call past either number is **not made**: ``admit`` answers it as the
-   tool's error ``assistant.turn_budget_reached``, whose message tells the model to end the turn
-   with a summary and a question. Every admitted call counts, whatever it answers: a failing edit
-   is still an attempt.
+   first edit refused two of them. Nor is a change after a passing test: a test can pass with
+   output that is still wrong (no items, the wrong fields), and fixing that is the work the person
+   asked for. Counting from the first test request instead refused the last edit of a workflow
+   built after its agent's passing test, and the model stopped to ask how to go on. The loop this
+   exists for is test, fail, change, test; its edits all follow a failed test, and the test budget
+   bounds it however the edits are counted. A call past either number is **not made**: ``admit``
+   answers it as the tool's error ``assistant.turn_budget_reached``, whose message tells the model
+   to end the turn, say what is still wrong and what it would change next, and ask whether to go
+   on. Every admitted call counts, whatever it answers: a failing edit is still an attempt.
 2. **Repeated failures are named.** A ``runs.get`` result showing a failed test run with the same
    ``failed_step`` and ``status_reason`` as an earlier failed test run of the same definition gets a
    ``platform_note`` (a passing test run of that definition in between starts the count again).
@@ -59,24 +63,25 @@ BUDGET_CODE = "assistant.turn_budget_reached"
 NOTE_FIELD = "platform_note"
 
 _EDITS_SPENT = (
-    "this turn has made its {n} draft edits since it started testing, the most one message "
-    "allows, so this edit was not made. Make no more changes now: end this turn, tell the "
-    "person what you changed, what you tried and what still fails, and ask how they want to go "
-    "on"
+    "this turn has made its {n} draft edits since a test failed, the most one message allows, so "
+    "this edit was not made. Make no more changes now: end this turn, tell the person what is "
+    "still wrong, what you changed, and the one change you would make next, and ask whether to go "
+    "on with it"
 )
 _TESTS_SPENT = (
     "this turn has asked for its {n} test runs, the most one message allows, so no test was asked "
-    "for. Do not test again now: end this turn, tell the person what the tests showed and what "
-    "you tried, and ask how they want to go on"
+    "for. Do not test again now: end this turn, tell the person what the last test showed is "
+    "still wrong and what you would change next, and ask whether to go on with it"
 )
 _SAME_ERROR = (
     " This call has now failed {n} times in this turn with {code}. Stop changing things: tell the "
-    "person what failed, what you already tried, and ask how to go on."
+    "person what failed, what you already tried and what you would try next, and ask whether to "
+    "go on."
 )
 _SAME_FAILURE = (
     "step {step} has now failed {n} test runs in a row with {code}. Stop changing the {kind}: tell "
-    "the person which step fails, with which code, and what you already tried, and ask how they "
-    "want to go on."
+    "the person which step fails, with which code, what you already tried and what you would try "
+    "next, and ask whether to go on."
 )
 _NO_CAUSE = (
     "this test run failed and the platform recorded no cause ({code}). Read runs.events for this "
@@ -85,11 +90,11 @@ _NO_CAUSE = (
 )
 _CHURN_REMOVED = (
     "you added {what} earlier in this turn and have now removed it again. Do not add it back in "
-    "this turn: stop, tell the person what you are trying to fix, and ask how to go on."
+    "this turn: stop, tell the person what you are trying to fix, and ask whether to go on."
 )
 _CHURN_READDED = (
     "you added and removed {what} earlier in this turn, and have now added it again. Stop "
-    "changing it: tell the person what you are trying to fix, and ask how to go on."
+    "changing it: tell the person what you are trying to fix, and ask whether to go on."
 )
 
 #: Each churn-tracked tool: the argument naming the target and the one naming what was added.
@@ -116,8 +121,10 @@ class TurnGuard:
         self._test_budget = test_budget
         self._edits = 0
         self._tests = 0
-        #: Whether this turn is fixing: it asked for a test run or read a failed one.
+        #: Whether this turn is fixing: it read a failed test run and no later passing one.
         self._fixing = False
+        #: ``started_at`` of the newest failed test run this turn read (``""`` when unknown).
+        self._failed_at = ""
         self._errors: Counter[tuple[str, str]] = Counter()
         self._added: set[tuple[str, str, str]] = set()
         self._churned: set[tuple[str, str, str]] = set()
@@ -131,6 +138,7 @@ class TurnGuard:
         self._edits = 0
         self._tests = 0
         self._fixing = False
+        self._failed_at = ""
         self._errors.clear()
         self._added.clear()
         self._churned.clear()
@@ -147,7 +155,6 @@ class TurnGuard:
             if self._tests >= self._test_budget:
                 return _refused(_TESTS_SPENT.format(n=self._test_budget))
             self._tests += 1
-            self._fixing = True
         return None
 
     def annotate(self, tool_id: str, args: Mapping[str, Any], result: ToolResult) -> ToolResult:
@@ -183,6 +190,11 @@ class TurnGuard:
         started = run.get("started_at")
         started_at = started if isinstance(started, str) else ""
         if status == "succeeded":
+            if self._fixing and started_at and started_at > self._failed_at:
+                # A pass after the failure: what follows is building or fixing output the
+                # test showed was wrong, not the failure loop. An older pass read again is not.
+                self._fixing = False
+                self._edits = 0
             # Only a pass that started after a failure ends its streak: re-reading an older
             # passing run between two failures must not hide the second one.
             for key in [k for k in self._failures if k[0] == definition_id]:
@@ -199,6 +211,7 @@ class TurnGuard:
         if status != "failed":
             return []
         self._fixing = True
+        self._failed_at = max(self._failed_at, started_at)
         reason = run.get("status_reason")
         code = reason if isinstance(reason, str) and reason else "no reason"
         step = run.get("failed_step")

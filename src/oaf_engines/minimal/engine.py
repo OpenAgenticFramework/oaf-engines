@@ -75,6 +75,7 @@ import asyncio
 import json
 import re
 import time
+import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -866,6 +867,9 @@ class MinimalEngine:
         self.created_actions: list[Any] = []
         #: What each tool call handed back to the agent, in order.
         self.returned_to_agent: list[ToolResult] = []
+        #: Each call of a web read (``WEB_READS``) this run made: its URL's host and why it read
+        #: nothing, ``None`` when it read something (``_nothing_read``).
+        self.web_reads: list[tuple[str, str | None]] = []
         #: Every model call, failed ones included.
         self.llm_calls: list[ModelCall] = []
         #: What each model call was given, as text: the messages of its request, joined.
@@ -1214,6 +1218,9 @@ class MinimalEngine:
             outcome = await self._user_turn(spec, sink, state, turn)
             if outcome is not None:
                 return outcome
+            unread = _nothing_read(self.web_reads)
+            if unread is not None:
+                return await self._fail(sink, "engine.gave_up", unread)
 
         response = state.response
         assert response is not None
@@ -2480,6 +2487,8 @@ class MinimalEngine:
             # addition of this turn. The ledger keeps the result as the tool answered it.
             result = guard.annotate(tool_call.tool_id, tool_call.input, result)
         self.returned_to_agent.append(result)
+        if tool_call.tool_id in WEB_READS and not reports_itself:
+            self.web_reads.append((_host_of(tool_call.input.get("url")), _unread(result)))
         if reports_itself:
             await self._forward_assistant_lines(sink)
         else:
@@ -3203,6 +3212,51 @@ class MinimalEngine:
 #: Refusals that end the box rather than the run (``harness.main``): a stale claim, a credential
 #: that is no longer good, an API the box could not reach.
 _STOP_CODES = frozenset({"run_operation.stale_fencing", "auth.unauthenticated", LEDGER_UNREACHABLE})
+
+
+#: The built-in tools that read a page or a feed from the web. A run that called them and got
+#: nothing from any call has nothing to answer from (``_nothing_read``).
+WEB_READS = frozenset({"rss.read", "web.fetch", "http.get"})
+
+
+def _host_of(url: object) -> str:
+    """The host of a tool call's ``url``, or ``""`` when it names none."""
+    if not isinstance(url, str):
+        return ""
+    try:
+        return urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+
+
+def _unread(result: ToolResult) -> str | None:
+    """Why a web read got nothing, or ``None`` when it read something. ``http.get`` answers an
+    HTTP error as a result with its status, not as a failure: here that is a read of nothing too."""
+    if result.error is not None:
+        return result.error.message or result.error.code
+    status = (result.output or {}).get("status")
+    if isinstance(status, int) and status >= 400:
+        return f"HTTP {status}"
+    return None
+
+
+def _nothing_read(reads: list[tuple[str, str | None]]) -> str | None:
+    """Why the run must fail when it called a web read and every call failed, else ``None``.
+
+    Measured: two feed hosts refused ``rss.read`` (HTTP 403 and 502), the agent answered with an
+    empty list, and the workflow ended ``succeeded`` with a file holding no items. An answer made
+    from nothing it could read is not one: the run fails ``engine.gave_up`` naming each host and
+    the reason its tool gave, so the person, or the assistant reading the test run, sees which
+    site refused. One call that read something is enough to answer; a partial answer is the
+    agent's to explain."""
+    if not reads or any(why is None for _, why in reads):
+        return None
+    seen: dict[str, str] = {}
+    for host, why in reads:
+        seen.setdefault(host or "(no host)", why or "")
+    said = "; ".join(f"{host}: {why}" for host, why in list(seen.items())[:5])
+    more = f" and {len(seen) - 5} more" if len(seen) > 5 else ""
+    return f"every web read of this run failed, so it had nothing to answer from ({said}{more})"
 
 
 @dataclass
