@@ -84,6 +84,7 @@ from typing import Any
 import pydantic
 from oaf_box.agent.client import args_digest
 from oaf_box.assistant_tools._api import STEPS as ASSISTANT_STEPS
+from oaf_box.library.runner import SAVE_ARTIFACT, _platform_package
 from oaf_kernel.contracts.m05_tools import ToolDescriptor, ToolError, ToolResult, ToolRunner
 from oaf_kernel.contracts.m06_agents import AgentVersionRef, LimitName, ModelChoice
 from oaf_kernel.contracts.m07_engines import (
@@ -870,6 +871,12 @@ class MinimalEngine:
         #: Each call of a web read (``WEB_READS``) this run made: its URL's host and why it read
         #: nothing, ``None`` when it read something (``_nothing_read``).
         self.web_reads: list[tuple[str, str | None]] = []
+        #: The file id of each ``files.save_artifact`` call that stored a file, once each, in save
+        #: order. The run's output names them in ``file_ids`` (M07 *Engine events*), as engine A
+        #: does with its own artifacts; ``_files_reported`` is how many an earlier per-input answer
+        #: of a long-lived run already named.
+        self.saved_files: list[str] = []
+        self._files_reported = 0
         #: Every model call, failed ones included.
         self.llm_calls: list[ModelCall] = []
         #: What each model call was given, as text: the messages of its request, joined.
@@ -1200,6 +1207,9 @@ class MinimalEngine:
                     else ""
                 )
                 interim: dict[str, Any] = {"answer": said_now} if said_now else {}
+                # The files this input saved; the closing report names every file of the run.
+                interim["file_ids"] = self.saved_files[self._files_reported :]
+                self._files_reported = len(self.saved_files)
                 if state.pull_request is not None:
                     # As the closing report carries it, so the latest output still names it.
                     if definition.output_schema is None:
@@ -1254,6 +1264,7 @@ class MinimalEngine:
                 # ``data`` is the value validated against the agent's output schema and is never
                 # changed after that; the pull request sits beside it in the envelope.
                 output["pull_request"] = state.pull_request
+        output["file_ids"] = list(self.saved_files)
         produced = await self._produce(sink, spec, output)
         if isinstance(produced, Failed):
             return produced
@@ -2487,6 +2498,9 @@ class MinimalEngine:
             # addition of this turn. The ledger keeps the result as the tool answered it.
             result = guard.annotate(tool_call.tool_id, tool_call.input, result)
         self.returned_to_agent.append(result)
+        saved = _saved_file(tool.descriptor, result)
+        if saved is not None and saved not in self.saved_files:
+            self.saved_files.append(saved)
         if tool_call.tool_id in WEB_READS and not reports_itself:
             self.web_reads.append((_host_of(tool_call.input.get("url")), _unread(result)))
         if reports_itself:
@@ -3217,6 +3231,21 @@ _STOP_CODES = frozenset({"run_operation.stale_fencing", "auth.unauthenticated", 
 #: The built-in tools that read a page or a feed from the web. A run that called them and got
 #: nothing from any call has nothing to answer from (``_nothing_read``).
 WEB_READS = frozenset({"rss.read", "web.fetch", "http.get"})
+
+
+def _saved_file(descriptor: ToolDescriptor, result: ToolResult) -> str | None:
+    """The file id a ``files.save_artifact`` call stored, or ``None``.
+
+    Only the platform package's tool, which oaf-box runs in the box process and stores as a file
+    owned by this run (M18), and only a result that stored something. The run's output lists it in
+    ``file_ids``, so the run view, ``runs.get`` and a workflow's agent item all see the file; the
+    model naming it in its answer is not required (the answer is free text)."""
+    if descriptor.tool_id != SAVE_ARTIFACT or not _platform_package(descriptor):
+        return None
+    if result.error is not None or result.output is None:
+        return None
+    file_id = result.output.get("file_id")
+    return file_id if isinstance(file_id, str) and file_id else None
 
 
 def _host_of(url: object) -> str:
