@@ -204,3 +204,21 @@ def test_a_broker_token_too_short_for_the_masking_filter_is_refused(tmp_path: Pa
     with pytest.raises(SpecUnavailable) as raised:
         load_spec(run_dir=tmp_path, env={BROKER_TOKEN_ENV: "ab"})
     assert BROKER_TOKEN_ENV in str(raised.value)
+
+
+def test_a_spec_whose_definition_carries_its_release_generation_loads(tmp_path: Path) -> None:
+    """A frozen version records the release generation it was published under (oaf-api#77), and
+    the orchestrator writes the frozen definition into the spec as it is. A kernel that does not
+    know the field refused the whole spec, so every agent run exited 70 before the engine started
+    (OpenAgenticFramework#101). The file is written by hand so the field is on disk whichever
+    kernel built the fixture."""
+    generation = "sha256:" + "0a" * 32
+    spec = run_spec(fencing=3)
+    write_box_files(tmp_path, spec)
+    document = json.loads((tmp_path / "spec.json").read_text("utf-8"))
+    document["definition"]["release_generation"] = generation
+    (tmp_path / "spec.json").write_text(json.dumps(document), "utf-8")
+
+    loaded = load_spec(run_dir=tmp_path, env={BROKER_TOKEN_ENV: BROKER_TOKEN})
+
+    assert loaded.definition.release_generation == generation
