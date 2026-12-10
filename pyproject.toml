@@ -23,7 +23,7 @@ oaf-engine = "oaf_engines.harness.main:main"
 # Pinned by revision, not by tag: a tag can be moved and a box image is built from this pin. This
 # is oaf-kernel main at 8f3d201 (oaf-kernel#29), which knows a frozen version's release_generation
 # (oaf-api#77), so a run spec carrying it loads (OpenAgenticFramework#101). Before it, this pin
-# was oaf-kernel main at d5ae753: the public oaf-kernel's first commit (the same tree as 443947b),
+# was on top of d5ae753: the public oaf-kernel's first commit (the same tree as 443947b),
 # so a public install
 # can resolve it (since dbdccff: docs, CI, and licence headers plus one reflowed comment under src/,
 # no code change). Before it,
