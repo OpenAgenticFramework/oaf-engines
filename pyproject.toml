@@ -17,7 +17,7 @@ dependencies = [
 
 [project.scripts]
 # The box's entry point: the harness picks the engine named by the run spec's frozen definition.
-oaf-engine = "oaf_engines.harness.main:main"
+oaf-engine = "oaf_engines.harness.entry:main"
 
 [tool.uv.sources]
 # Pinned by revision, not by tag: a tag can be moved and a box image is built from this pin. This

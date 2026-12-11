@@ -18,14 +18,16 @@ What it waits for, and what it does not:
   ``poll_s`` up to ``deadline_s``. If the deadline passes with any still missing, the wait raises
   ``SpecNotReady`` naming them, and the entry point exits ``EXIT_UNAVAILABLE`` — a runner that never
   delivered, which is a different fault from a spec that arrived broken.
-* **Files are read only once they have been quiet.** The runner writes them by extracting an
-  archive, so a box can see one half-written — and a half-written token or fencing can still
+* **Files are read only once they have been quiet.** A half-written token or fencing can still
   *validate* (four bytes of a token pass the length check; ``12`` read as ``1`` is a generation).
   So the three files' sizes and modification times must stay the same for ``quiet_s`` before they
   are read, and again just after the read: a read the files moved under, successful or not, is
   thrown away. This is a heuristic about a writer that stalls inside a file, and it is backed by
-  the runner's own order: ``spec.json`` is the archive's last member, and no prefix of a JSON
-  object parses, so a spec that loads was written after the two token files were complete.
+  the runner's own order: oaf-runner's ``_write_box_files`` writes each file to ``<name>.part``
+  and renames it into place, ``spec.json`` last, and no prefix of a JSON object parses, so a spec
+  that loads was written after the two token files were complete. Because that runner never shows
+  a partial file, ``quiet_s`` is one poll (two looks that agree), not the half second it was when
+  the runner extracted an archive into the directory: the half second was on every box's start.
 * **A spec that was quiet and does not load is retried only while it changes again.** The refusal
   is final once the files have stayed the same for ``settle_s`` more: a malformed spec is reported
   in about that long, not after the whole deadline, and as what it is (``SpecUnavailable``,
@@ -69,8 +71,8 @@ __all__ = [
 READY_DEADLINE_S = 30.0
 #: How often it looks.
 READY_POLL_S = 0.1
-#: How long the files must stay the same before they are read.
-READY_QUIET_S = 0.5
+#: How long the files must stay the same before they are read: one poll, so two looks agree.
+READY_QUIET_S = READY_POLL_S
 #: How long a spec that does not load must stay the same before the refusal is final.
 READY_SETTLE_S = 2.0
 
