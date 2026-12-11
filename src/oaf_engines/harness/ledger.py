@@ -35,7 +35,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
 )
 from oaf_kernel.errors import ApiError
 
-from oaf_engines.harness.backoff import next_delay
+from oaf_engines.harness.backoff import ACTIVE_POLL_S, next_delay
 
 __all__ = [
     "FIRST_POLL_S",
@@ -244,7 +244,7 @@ class BoxLedger:
         and ends the box. An unreachable API is retried rather than read as an answer: "could not
         look" is not "answered".
         """
-        delay = self._first_poll_s
+        delay = min(self._first_poll_s, ACTIVE_POLL_S)
         began = time.monotonic()
         while True:
             try:
