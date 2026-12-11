@@ -124,6 +124,7 @@ def test_minimal_0_4_0_is_kept_unchanged_for_the_agents_that_pin_it() -> None:
     assert old.supported_settings == frozenset({"git", "memory.conversation"})
     current = _current()
     assert current.version == "0.5.0"
+    assert current.supported_settings == old.supported_settings | {"reasoning_strategy"}
     assert old.model_dump(exclude={"version", "supported_settings", "image_digest"}) == (
         current.model_dump(exclude={"version", "supported_settings", "image_digest"})
     )
