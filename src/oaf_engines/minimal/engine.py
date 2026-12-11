@@ -243,8 +243,11 @@ DECLARED_OPTIONAL_EVENTS: frozenset[str] = SUPPLIED_OPTIONAL_EVENTS
 #: ``validate_settings`` refuses any other setting at publish rather than letting a box discover it.
 #: S34 (``minimal@0.3.0``) adds ``memory.conversation``: M9 preloads the thread's prior turns into
 #: ``EngineRunSpec.conversation`` and the engine renders them, so M06's publish admits conversation
-#: memory on this version and later.
-SUPPORTED_SETTINGS: frozenset[str] = frozenset({"git", "memory.conversation"})
+#: memory on this version and later. ``minimal@0.5.0`` adds ``reasoning_strategy``: the engine has
+#: always sent ``ModelSettings.reasoning_strategy`` as ``ChatRequest.reasoning``, and declaring it
+#: is what lets M06's publish admit an agent that sets one (oaf-engines#34). Which modes a model
+#: takes is M04's model table, not this engine's.
+SUPPORTED_SETTINGS: frozenset[str] = frozenset({"git", "memory.conversation", "reasoning_strategy"})
 
 #: The three wire protocols of the slice. ``bedrock_converse`` waits for P3-5e's SigV4 (S0-6) and
 #: Vertex needs an injection kind that does not exist (phase 3 Gaps 6), so neither is declared:
