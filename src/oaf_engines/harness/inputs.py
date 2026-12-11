@@ -25,6 +25,7 @@ import httpx
 from oaf_kernel.contracts.m07_engines import EngineRunSpec, RunInput
 from oaf_kernel.errors import ApiError
 
+from oaf_engines.harness.backoff import ACTIVE_POLL_S, next_delay
 from oaf_engines.harness.sink import DEFAULT_TIMEOUT_S, EVENTS_NOT_STORED, _refusal
 
 __all__ = [
@@ -127,10 +128,11 @@ class HarnessInputSource:
         """The next queued input after the last one handed out, or ``None`` when there is none."""
         if not self._queued:
             self._queued = await self._poll()
-        delay = self._first_poll_s
+        delay = min(self._first_poll_s, ACTIVE_POLL_S)
+        began = time.monotonic()
         while not self._queued and self._wait:
             await asyncio.sleep(delay)
-            delay = min(delay * 2, self._longest_poll_s)
+            delay = next_delay(delay, time.monotonic() - began, self._longest_poll_s)
             self._queued = await self._poll()
         if not self._queued:
             return None

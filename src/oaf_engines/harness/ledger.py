@@ -20,6 +20,7 @@ methods over a real ``FakeOrchestrator``.
 """
 
 import asyncio
+import time
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -33,6 +34,8 @@ from oaf_kernel.contracts.m09_orchestrator import (
     OperationOutcome,
 )
 from oaf_kernel.errors import ApiError
+
+from oaf_engines.harness.backoff import ACTIVE_POLL_S, next_delay
 
 __all__ = [
     "FIRST_POLL_S",
@@ -241,7 +244,8 @@ class BoxLedger:
         and ends the box. An unreachable API is retried rather than read as an answer: "could not
         look" is not "answered".
         """
-        delay = self._first_poll_s
+        delay = min(self._first_poll_s, ACTIVE_POLL_S)
+        began = time.monotonic()
         while True:
             try:
                 action = await self._client.get_pending_action(action_id)
@@ -252,7 +256,7 @@ class BoxLedger:
             if action is not None and action.get("status") not in (None, "open"):
                 return action
             await asyncio.sleep(delay)
-            delay = min(delay * 2, self._longest_poll_s)
+            delay = next_delay(delay, time.monotonic() - began, self._longest_poll_s)
 
 
 def _client_for(spec: EngineRunSpec) -> BoxClient:
