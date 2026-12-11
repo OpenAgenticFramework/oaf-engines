@@ -6,9 +6,9 @@
 The descriptor is a contract (repo rule 10): changing ``can_resume``, the optional events or the
 supported settings needs a measurement or a new engine version, because published agents pin engine
 versions. So it is asserted field by field against what S7 and S10-4 say, and against the engine
-itself. The file holds four versions of the minimal engine: ``0.4.0`` (P3-5, this package's
-version), and ``0.3.0``, ``0.2.0`` and ``0.1.0``, which stay for the agents that pin them (rules.md
-10).
+itself. The file holds five versions of the minimal engine: ``0.5.0`` (oaf-engines#34, this
+package's version), and ``0.4.0``, ``0.3.0``, ``0.2.0`` and ``0.1.0``, which stay for the agents
+that pin them (rules.md 10).
 """
 
 import json
@@ -42,23 +42,24 @@ def _current() -> EngineDescriptor:
     return get_engine(list_engines(descriptor_path()), "minimal", __version__)
 
 
-def test_the_shipped_descriptor_file_is_valid_and_holds_all_four_minimal_versions() -> None:
+def test_the_shipped_descriptor_file_is_valid_and_holds_all_five_minimal_versions() -> None:
     descriptors = list_engines(descriptor_path())
     assert [(d.engine_id, d.version) for d in descriptors] == [
         ("minimal", "0.1.0"),
         ("minimal", "0.2.0"),
         ("minimal", "0.3.0"),
         ("minimal", "0.4.0"),
+        ("minimal", "0.5.0"),
         ("engine_a.claude_code", "0.1.0"),
     ]
-    assert __version__ == "0.4.0"
+    assert __version__ == "0.5.0"
 
 
 def test_the_descriptor_says_what_m07_phase_3_says_it_says() -> None:
-    """``minimal@0.4.0``: M07 *The minimal engine (phase 3)* "supplies every optional event", so
-    all four are declared; everything else as ``minimal@0.3.0`` — ``supported_settings``
-    ``["git", "memory.conversation"]``, ``needs_workspace`` and ``needs_git_checkout`` true ("may
-    use"), ``can_resume`` true."""
+    """``minimal@0.5.0``: M07 *The minimal engine (phase 3)* "supplies every optional event", so
+    all four are declared; ``supported_settings`` is ``["git", "memory.conversation",
+    "reasoning_strategy"]``; ``needs_workspace`` and ``needs_git_checkout`` true ("may use"),
+    ``can_resume`` true."""
     minimal = _current()
     assert minimal.optional_events == OPTIONAL_EVENTS
     assert minimal.optional_events == frozenset(
@@ -71,7 +72,9 @@ def test_the_descriptor_says_what_m07_phase_3_says_it_says() -> None:
     )
     assert minimal.optional_events <= OPTIONAL_EVENTS
     assert minimal.can_resume is True
-    assert minimal.supported_settings == frozenset({"git", "memory.conversation"})
+    assert minimal.supported_settings == frozenset(
+        {"git", "memory.conversation", "reasoning_strategy"}
+    )
     assert minimal.supported_provider_protocols == frozenset(
         {"openai_chat", "anthropic_messages", "gemini"}
     )
@@ -108,9 +111,22 @@ def test_minimal_0_3_0_is_kept_unchanged_for_the_agents_that_pin_it() -> None:
     old = get_engine(list_engines(descriptor_path()), "minimal", "0.3.0")
     assert old.optional_events == frozenset({"run.llm_call.completed", "run.tool_call.completed"})
     assert old.supported_settings == frozenset({"git", "memory.conversation"})
-    current = _current()
+    later = get_engine(list_engines(descriptor_path()), "minimal", "0.4.0")
     assert old.model_dump(exclude={"version", "optional_events", "image_digest"}) == (
-        current.model_dump(exclude={"version", "optional_events", "image_digest"})
+        later.model_dump(exclude={"version", "optional_events", "image_digest"})
+    )
+
+
+def test_minimal_0_4_0_is_kept_unchanged_for_the_agents_that_pin_it() -> None:
+    """Rule 10: ``0.5.0`` adds ``reasoning_strategy`` to the supported settings, so it is a new
+    version, and ``0.4.0`` keeps the two it declared; the two differ in that and nothing else."""
+    old = get_engine(list_engines(descriptor_path()), "minimal", "0.4.0")
+    assert old.supported_settings == frozenset({"git", "memory.conversation"})
+    current = _current()
+    assert current.version == "0.5.0"
+    assert current.supported_settings == old.supported_settings | {"reasoning_strategy"}
+    assert old.model_dump(exclude={"version", "supported_settings", "image_digest"}) == (
+        current.model_dump(exclude={"version", "supported_settings", "image_digest"})
     )
 
 

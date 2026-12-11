@@ -61,6 +61,21 @@
       "needs_git_checkout": true
     },
     {
+      "engine_id": "minimal",
+      "version": "0.5.0",
+      "image_digest": "sha256:unset-written-by-the-images-workflow",
+      "optional_events": ["run.llm_call.completed", "run.progress.reported", "run.tool_call.completed", "run.tool_call.started"],
+      "can_resume": true,
+      "supported_settings": ["git", "memory.conversation", "reasoning_strategy"],
+      "supported_provider_protocols": [
+        "anthropic_messages",
+        "gemini",
+        "openai_chat"
+      ],
+      "needs_workspace": true,
+      "needs_git_checkout": true
+    },
+    {
       "engine_id": "engine_a.claude_code",
       "version": "0.1.0",
       "image_digest": "sha256:unset-written-by-the-images-workflow",

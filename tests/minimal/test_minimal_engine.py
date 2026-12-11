@@ -139,6 +139,35 @@ async def test_the_system_message_is_the_prompt_and_the_guidelines() -> None:
     assert "Never guess." in text
 
 
+async def test_the_agents_model_settings_reach_the_model_request() -> None:
+    """``minimal@0.5.0`` declares ``reasoning_strategy`` on the strength of this: the agent's
+    reasoning strategy, creativity and max tokens are what the provider is asked for."""
+    provider = scripted(answer("4"))
+    engine, _ = _engine(provider)
+    agent = frozen_agent()
+    model = agent.model.model_copy(
+        update={"reasoning_strategy": "high", "creativity": 0.3, "max_tokens": 777}
+    )
+    spec = run_spec(definition=agent.model_copy(update={"model": model}))
+
+    await _run(engine, spec)
+
+    request = provider.requests[0].chat
+    assert isinstance(request, ChatRequest)
+    assert (request.reasoning, request.temperature, request.max_tokens) == ("high", 0.3, 777)
+
+
+async def test_an_agent_with_no_reasoning_strategy_asks_for_none() -> None:
+    provider = scripted(answer("4"))
+    engine, _ = _engine(provider)
+
+    await _run(engine, run_spec(definition=frozen_agent()))
+
+    request = provider.requests[0].chat
+    assert isinstance(request, ChatRequest)
+    assert request.reasoning is None
+
+
 async def test_an_agent_with_no_guidelines_still_has_a_system_message() -> None:
     provider = scripted(answer("4"))
     engine, _ = _engine(provider)
