@@ -36,7 +36,10 @@ FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb
 # uv from its own image rather than a curl-to-shell install.
 COPY --from=ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 /uv /usr/local/bin/uv
 
-ENV UV_COMPILE_BYTECODE=0 \
+# Bytecode is compiled here, at build time. The root is read-only at run time, so a box can never
+# cache it, and without it every box start compiled the whole import tree from source: about 4 s
+# of CPU per start on a fast host, measured, and more on a busy one.
+ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/opt/oaf/venv \
     UV_NO_CACHE=1
@@ -65,7 +68,8 @@ LABEL org.opencontainers.image.title="oaf-engines minimal" \
       org.opencontainers.image.source="https://github.com/OpenAgenticFramework/oaf-engines" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-# No bytecode and no buffering: the root is read-only at run time, and a box's output is read live.
+# No bytecode written and no buffering: the root is read-only at run time (the build stage compiled
+# it), and a box's output is read live.
 # HOME is the workspace's (S10-3): the only writable place git may keep anything, and it exists
 # only in a run that has a workspace.
 ENV PYTHONDONTWRITEBYTECODE=1 \
