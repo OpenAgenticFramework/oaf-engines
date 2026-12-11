@@ -33,7 +33,7 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -48,10 +48,7 @@ from oaf_kernel.contracts.m07_engines import (
 from oaf_kernel.errors import ApiError
 
 from oaf_engines import __version__, packaged_descriptor_path
-from oaf_engines.engine_a import EngineA
-from oaf_engines.engine_a.adapter import ENGINE_ID as ENGINE_A_ID
-from oaf_engines.engine_a.adapter import ENGINE_VERSION as ENGINE_A_VERSION
-from oaf_engines.engine_a.cli import CLI_COMMAND, login_state
+from oaf_engines.harness.entry import WORKER
 from oaf_engines.harness.inputs import HarnessInputSource
 from oaf_engines.harness.ready import READY_DEADLINE_S, SpecNotReady, wait_for_spec
 from oaf_engines.harness.seal import (
@@ -89,8 +86,40 @@ EXIT_NOPERM = 77
 
 TOKEN_EXPIRED_MESSAGE = "oaf-box: run token expired"
 
+
+class _Engines(Mapping[str, type[MinimalEngine]]):
+    """Which engine class answers which descriptor id, with engine A imported only when asked for.
+
+    Engine A pulls in its CLI driver, its gate and its toolset server, none of which a run of the
+    minimal engine uses, and every box paid for that import before it could start. So a lookup of
+    the minimal engine answers without it; any other lookup, or listing the engines, imports it.
+    """
+
+    def __init__(self) -> None:
+        self._all: dict[str, type[MinimalEngine]] | None = None
+
+    def _every(self) -> dict[str, type[MinimalEngine]]:
+        if self._all is None:
+            from oaf_engines.engine_a import ENGINE_ID as ENGINE_A_ID
+            from oaf_engines.engine_a import EngineA
+
+            self._all = {ENGINE_ID: MinimalEngine, ENGINE_A_ID: EngineA}
+        return self._all
+
+    def __getitem__(self, engine_id: str) -> type[MinimalEngine]:
+        if engine_id == ENGINE_ID:
+            return MinimalEngine
+        return self._every()[engine_id]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._every())
+
+    def __len__(self) -> int:
+        return len(self._every())
+
+
 #: Which engine class answers which descriptor id.
-ENGINES: dict[str, type[MinimalEngine]] = {ENGINE_ID: MinimalEngine, ENGINE_A_ID: EngineA}
+ENGINES: Mapping[str, type[MinimalEngine]] = _Engines()
 
 #: Set by ``images/engine-a``: the image is engine A's, so ``--self-test`` also checks the CLI.
 IMAGE_ENV = "OAF_ENGINE_IMAGE"
@@ -118,6 +147,11 @@ def self_test() -> int:
     if not descriptors:
         _say("the descriptor file names no engine")
         return EXIT_SOFTWARE
+    from oaf_engines.engine_a import EngineA
+    from oaf_engines.engine_a.adapter import ENGINE_ID as ENGINE_A_ID
+    from oaf_engines.engine_a.adapter import ENGINE_VERSION as ENGINE_A_VERSION
+    from oaf_engines.engine_a.cli import CLI_COMMAND, login_state
+
     minimal = get_engine(descriptors, ENGINE_ID, __version__)
     built = MinimalEngine(descriptor=minimal).descriptor
     shipped = MinimalEngine.default_descriptor(version=minimal.version)
@@ -768,7 +802,7 @@ def main(argv: Sequence[str] | None = None, **overrides: Any) -> int:
         return asyncio.run(run_box(**overrides))
     if not args.worker:
         # PID 1 starts the harness and becomes a reaper that holds no credential (``seal``).
-        supervise([sys.executable, "-m", "oaf_engines.harness.main", "--worker"])
+        supervise([sys.executable, *WORKER])
     if args.release_fd is None:
         _say("the harness runs only as the entry point's child")
         return EXIT_SOFTWARE

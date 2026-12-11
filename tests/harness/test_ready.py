@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from oaf_engines.harness.ready import SpecNotReady, wait_for_spec
+from oaf_engines.harness.ready import READY_POLL_S, SpecNotReady, wait_for_spec
 from oaf_engines.harness.spec import BROKER_TOKEN_ENV, SpecUnavailable
 from tests.fixtures import BROKER_TOKEN, engine_spec_file, run_spec, write_box_files
 
@@ -76,6 +76,30 @@ async def test_a_token_still_being_written_is_not_read_on_first_sight(tmp_path: 
     loaded = await _wait(tmp_path, clock, deadline_s=30)
     assert loaded == expected
     assert loaded.run_token.get_secret_value() == whole  # type: ignore[attr-defined]
+
+
+async def test_by_default_files_already_there_are_read_on_the_second_look(tmp_path: Path) -> None:
+    """The runner renames each file into place whole, so the wait needs two looks that agree,
+    not the half second every box start used to pay."""
+    expected = run_spec(fencing=3)
+    write_box_files(tmp_path, expected)
+    clock = Clock()
+    assert (
+        await wait_for_spec(run_dir=tmp_path, env=ENV, clock=clock, sleep=clock.sleep) == expected
+    )
+    assert clock.sleeps == 1
+    assert clock.now == pytest.approx(READY_POLL_S)
+
+
+async def test_by_default_a_token_still_being_written_is_still_not_read(tmp_path: Path) -> None:
+    expected = run_spec()
+    write_box_files(tmp_path, expected)
+    whole = expected.run_token.get_secret_value()
+    (tmp_path / "run_token").write_text(whole[:4], "utf-8")
+    clock = Clock({1: lambda: (tmp_path / "run_token").write_text(whole, "utf-8")})
+    loaded = await wait_for_spec(run_dir=tmp_path, env=ENV, clock=clock, sleep=clock.sleep)
+    assert loaded.run_token.get_secret_value() == whole
+    assert clock.sleeps == 2
 
 
 async def test_a_fencing_still_being_written_is_not_read_as_a_smaller_generation(

@@ -30,6 +30,14 @@ from typing import Any
 from oaf_kernel.contracts.m07_engines import EngineRunSpec
 from pydantic import SecretStr, ValidationError
 
+from oaf_engines.harness.box_files import (
+    BOX_FILES,
+    FENCING_FILE,
+    RUN_DIR,
+    RUN_TOKEN_FILE,
+    SPEC_FILE,
+)
+
 __all__ = [
     "BROKER_TOKEN_ENV",
     "FENCING_FILE",
@@ -43,13 +51,6 @@ __all__ = [
     "load_spec",
 ]
 
-#: The tmpfs directory M10 writes the box's three files into (P2-G4, S0-1).
-RUN_DIR = Path("/run/oaf")
-SPEC_FILE = "spec.json"
-RUN_TOKEN_FILE = "run_token"
-FENCING_FILE = "fencing"
-#: The three files M10 writes, in the order it writes them.
-BOX_FILES = (RUN_TOKEN_FILE, FENCING_FILE, SPEC_FILE)
 
 #: The one environment variable this module reads.
 BROKER_TOKEN_ENV = "OAF_BROKER_TOKEN"

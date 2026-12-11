@@ -42,7 +42,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from oaf_engines.harness.spec import BOX_FILES
+from oaf_engines.harness.box_files import BOX_FILES
 
 __all__ = [
     "REAPER_ENV",

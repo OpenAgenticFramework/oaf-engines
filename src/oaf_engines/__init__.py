@@ -5,7 +5,7 @@
 
 import os
 from collections.abc import Mapping
-from importlib import metadata, resources
+from functools import cache
 from pathlib import Path
 
 __all__ = [
@@ -15,10 +15,24 @@ __all__ = [
     "packaged_descriptor_path",
 ]
 
-try:
-    __version__ = metadata.version("oaf-engines")
-except metadata.PackageNotFoundError:  # pragma: no cover - a source tree with nothing installed
-    __version__ = "0.0.0"
+
+@cache
+def _version() -> str:
+    from importlib import metadata
+
+    try:
+        return metadata.version("oaf-engines")
+    except metadata.PackageNotFoundError:  # pragma: no cover - a source tree with nothing installed
+        return "0.0.0"
+
+
+def __getattr__(name: str) -> str:
+    # ``__version__`` is looked up when first asked for: reading the installed metadata costs a
+    # box's PID 1 and its reaper tens of milliseconds each, and neither of them uses it.
+    if name == "__version__":
+        return _version()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 #: Where a reader is told to find this release's descriptor file (ruling S0-7). The orchestrator
 #: reads it from here, set by the compose generator; the box's own harness falls back to the copy
@@ -39,6 +53,8 @@ def packaged_descriptor_path() -> Path:
     answer wrong. The compose generator sets that variable for the orchestrator (ruling S0-7), and
     an environment is inherited more widely than it is aimed.
     """
+    from importlib import resources
+
     return Path(str(resources.files("oaf_engines").joinpath("descriptors", "engines.json")))
 
 
