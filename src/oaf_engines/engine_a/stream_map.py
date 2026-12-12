@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""The coding CLI's structured output, one JSON line at a time, as what the engine reports.
+"""**This** coding CLI's structured output, one JSON line at a time, as what the engine reports.
+
+Per-CLI, with ``engine_a.cli``: the items it produces are the base's (``coding.stream``), and the
+base adapter decides what each one becomes, so a second CLI writes a mapper of its own and nothing
+else of the engine changes.
 
 The CLI runs with ``--output-format stream-json``: every line on its stdout is one JSON object with
 a ``type``. This module turns each line into zero or more **items** and decides nothing about the
@@ -27,14 +31,27 @@ through its masking filter, the same one the minimal engine uses.
 
 **Usage is trace, not record.** The token counts come from the CLI's own report and go into the
 run's events as the engine's trace; the broker's record is the usage of record (ADR 0001 rule 7).
-A count the CLI did not report is ``None``, never a zero.
+A count the CLI did not report is ``None``, never a zero. This CLI reports them under the provider's
+own names (``CLI_USAGE_NAMES``), which is a fact about the CLI, not about the engine.
 """
 
 import json
-from dataclasses import dataclass, field
 from typing import Any
 
+from oaf_engines.coding.stream import (
+    MAX_LINE,
+    Init,
+    Log,
+    ModelTurn,
+    Result,
+    StreamItem,
+    UsageNames,
+    cut,
+    token_counts,
+)
+
 __all__ = [
+    "CLI_USAGE_NAMES",
     "MAX_LINE",
     "Init",
     "Log",
@@ -45,76 +62,20 @@ __all__ = [
     "usage_of",
 ]
 
-#: The longest log line the engine writes, in characters.
-MAX_LINE = 4000
-
 #: How much of a tool call's input or a tool error goes into its log line.
 _DETAIL = 300
 
-
-@dataclass(frozen=True)
-class Init:
-    """The CLI's first line: who it is talking to and with what."""
-
-    session_id: str | None
-    model: str | None
-    api_key_source: str | None
-    #: Tool server name -> the state the CLI reports for it (``connected``, ``failed``, ...).
-    tool_servers: dict[str, str] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class Log:
-    line: str
-
-
-@dataclass(frozen=True)
-class ModelTurn:
-    """One answer of the model, as the CLI received it."""
-
-    model: str | None
-    usage: dict[str, Any] | None
-
-
-@dataclass(frozen=True)
-class Result:
-    """The CLI's last line: ``ok`` when it finished the task, with its final text."""
-
-    ok: bool
-    text: str
-    subtype: str
-    usage: dict[str, Any] | None
-    session_id: str | None
-
-
-StreamItem = Init | Log | ModelTurn | Result
-
-
-def _cut(text: str, limit: int = MAX_LINE) -> str:
-    if len(text) <= limit:
-        return text
-    return text[:limit] + f" [cut at {limit} characters]"
+#: What this CLI calls each token count in the lines it prints (the provider's own names).
+CLI_USAGE_NAMES = UsageNames(
+    input_tokens=("input_tokens",),
+    output_tokens=("output_tokens",),
+    cached_tokens=("cache_read_input_tokens",),
+)
 
 
 def usage_of(raw: Any) -> dict[str, Any] | None:
     """The CLI's token counts as M07's ``Usage`` fields, or ``None`` when it reported none."""
-    if not isinstance(raw, dict):
-        return None
-
-    def count(name: str) -> int | None:
-        value = raw.get(name)
-        return (
-            value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
-        )
-
-    usage = {
-        "input_tokens": count("input_tokens"),
-        "output_tokens": count("output_tokens"),
-        "cached_tokens": count("cache_read_input_tokens"),
-    }
-    if all(value is None for value in usage.values()):
-        return None
-    return usage
+    return token_counts(raw, CLI_USAGE_NAMES)
 
 
 def _detail(value: Any) -> str:
@@ -122,7 +83,7 @@ def _detail(value: Any) -> str:
         text = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):
         text = str(value)
-    return _cut(text, _DETAIL)
+    return cut(text, _DETAIL)
 
 
 def _tool_result_text(content: Any) -> str:
@@ -149,9 +110,9 @@ class StreamMapper:
         try:
             line = json.loads(text)
         except ValueError:
-            return [Log(_cut(text))]
+            return [Log(cut(text))]
         if not isinstance(line, dict):
-            return [Log(_cut(text))]
+            return [Log(cut(text))]
         kind = line.get("type")
         if kind == "system" and line.get("subtype") == "init":
             return [self._init(line)]
@@ -189,7 +150,7 @@ class StreamMapper:
                 continue
             if block.get("type") == "text" and isinstance(block.get("text"), str):
                 if block["text"].strip():
-                    items.append(Log(_cut(block["text"])))
+                    items.append(Log(cut(block["text"])))
             elif block.get("type") == "tool_use":
                 name = block.get("name")
                 items.append(Log(f"tool call: {name} {_detail(block.get('input'))}"))
@@ -217,7 +178,7 @@ class StreamMapper:
                 and block.get("type") == "tool_result"
                 and block.get("is_error") is True
             ):
-                detail = _cut(_tool_result_text(block.get("content")), _DETAIL)
+                detail = cut(_tool_result_text(block.get("content")), _DETAIL)
                 items.append(Log(f"tool error: {detail}"))
         return items
 

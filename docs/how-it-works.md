@@ -42,7 +42,8 @@ flowchart LR
 |---|---|---|
 | `src/oaf_engines/harness/` | event sink, input source, run specification loading, engine choice | 3 |
 | `src/oaf_engines/minimal/` | loop, prompt, limits, tools; memory, knowledge, child agents, fallback | 3 |
-| `src/oaf_engines/engine_a/` | adapter, stream mapping, toolset server; later git workspace, verification, JUnit reading, output file, push | 3, 6 |
+| `src/oaf_engines/coding/` | the CLI-agnostic half of a coding-CLI engine: step gate and its provider protocols, platform toolset and its stdio server, the adapter, the stream items | 3 |
+| `src/oaf_engines/engine_a/` | the per-CLI half: the CLI's invocation and settings, its stream mapping, and the engine's slug, version and descriptor; later git workspace, verification, JUnit reading, output file, push | 3, 6 |
 | `src/oaf_engines/assistant_tools/` | the assistant's workflow tools (where they live is an open question in the spec) | 4 |
 | `descriptors/engines.json` | the engine descriptors | 3 |
 | `images/minimal`, `images/engine-a` | the two box images | 3 |

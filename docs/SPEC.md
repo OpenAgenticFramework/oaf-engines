@@ -18,7 +18,8 @@ box — and their box images:
 |---|---|---|
 | Engine harness | 3 | The box side of the M07 interface: `EventSink` and `InputSource` over M09's API with the claim's fencing, `load_spec()`, `main()` choosing the engine from the descriptor |
 | The minimal engine (`minimal`) | 3 | The platform's own loop over any configured provider through the four kernel adapters; memory, knowledge, child agents, fallback, long-lived input. **The meta assistant runs on it** (design 6.7) |
-| Engine A (`engine_a.<cli>`) | 3 | An adapter that runs the first coding-agent CLI named in design 6.6, pointed at the broker; a platform toolset as a local stdio tool server; phase 6 adds git workspaces, platform-run verification and a safe push |
+| Coding-CLI base (`coding`) | 3 | The CLI-agnostic half of a coding-agent engine: the step gate (and the provider protocols it serves), the platform toolset and its stdio tool server, the adapter, and what a CLI's output stream becomes. A per-CLI engine is this plus a `CodingCli` |
+| Engine A (`engine_a.<cli>`) | 3 | The per-CLI half for the first coding-agent CLI named in design 6.6, pointed at the broker: its invocation and settings, its stream mapping, and the engine's slug, version and descriptor; phase 6 adds git workspaces, platform-run verification and a safe push |
 | Engine descriptors | 3 | A static, versioned data file shipped with each release: id, version, image digest, optional events, `can_resume`, supported settings and provider protocols, workspace and git needs |
 | Images | 3 | `images/minimal` and `images/engine-a`, pushed by digest; the digest is written into the descriptor |
 | The assistant on the minimal engine, with its workflow tools | 4 | an `assistant_conversation` run offers the signed `oaf/assistant` package's tools (oaf-box) and keeps its memory in the conversation; the three sample descriptions and the exit test (open question 1, ruled) |
@@ -296,6 +297,11 @@ waits: P3-6a measured `can_resume` false for `engine_a.claude_code@0.1.0` (M09 *
    `BuiltinToolRunner` and offers the model the schemas of its `builtin_tools.json`. Both pins are
    public and fetched over https.
 5. **M07 OQ 2 — Vertex for engine A.** Refused in phase 3; needs a Vertex injection kind to change.
-6. **Engine B** (later): a new plug-in, no change to the rest of the platform.
+6. **Engine B** (later): a new plug-in, no change to the rest of the platform. A second coding
+   CLI is smaller than that: the CLI-agnostic half of engine A is `oaf_engines.coding`
+   (oaf-engines#19), so a new CLI is an invocation module, a stream mapper and a subclass
+   naming its slug and descriptor, with no gate, toolset or adapter copied. The step gate
+   already serves more than one provider protocol; a CLI's own engine declares which of them
+   its runs may use.
 7. **Kubernetes box → broker encryption** (phase 6 Gaps G8): if the encrypting CNI fails on DigitalOcean,
    Task 4e adds a mutual-TLS sidecar to engine A pods.

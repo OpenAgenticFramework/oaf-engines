@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""The platform toolset as the coding CLI sees it: a local stdio tool server (phase 3 Gaps 19).
+"""The platform toolset as a coding CLI sees it: a local stdio tool server (phase 3 Gaps 19).
+
+**CLI-agnostic**: the tool-server protocol is the same for every CLI that speaks it, so this
+module is the base's. What differs per CLI is only the file that tells it to start this module
+(``engine_a.cli.write_tool_servers``).
 
 The CLI starts this module as an outside tool server (``python -m
-oaf_engines.engine_a.toolset_server --socket <path>``) and speaks the tool-server protocol to it
+oaf_engines.coding.toolset_server --socket <path>``) and speaks the tool-server protocol to it
 over stdin and stdout: newline-delimited JSON-RPC 2.0, ``initialize``, ``tools/list``,
 ``tools/call`` and ``ping``.
 
 **It holds nothing.** It is a bridge: every ``tools/list`` and ``tools/call`` is passed as one JSON
-line over the Unix socket to the engine (``engine_a.toolset``), which holds the run token and the
+line over the Unix socket to the engine (``coding.toolset``), which holds the run token and the
 fencing, writes the run's events and markers, and calls the platform. So the run token is never in
 this process's environment or arguments, nor in the CLI's, which the agent's own shell commands can
 read; only the socket path is. Nothing leaves the box except through the API and the broker.
@@ -33,6 +37,7 @@ from typing import Any, TextIO
 __all__ = [
     "PROTOCOL_VERSION",
     "SERVER_NAME",
+    "TOOLSET_SERVER_MODULE",
     "AnswerLost",
     "EngineUnreachable",
     "ask_engine",
@@ -46,6 +51,9 @@ _KNOWN_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18"})
 
 #: The name the CLI knows this server by; its tools are offered as ``mcp__oaf__<tool>``.
 SERVER_NAME = "oaf"
+
+#: This module, as a per-CLI tool-server file must name it to start it.
+TOOLSET_SERVER_MODULE = "oaf_engines.coding.toolset_server"
 
 #: The longest answer line accepted from the engine.
 _MAX_LINE = 16 * 1024 * 1024
@@ -203,7 +211,7 @@ def serve(socket_path: str, stdin: TextIO, stdout: TextIO) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="oaf-engine-a-toolset")
+    parser = argparse.ArgumentParser(prog="oaf-coding-toolset")
     parser.add_argument("--socket", required=True, help="the engine's toolset socket")
     args = parser.parse_args(argv)
     serve(args.socket, sys.stdin, sys.stdout)

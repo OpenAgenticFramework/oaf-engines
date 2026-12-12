@@ -865,9 +865,12 @@ class MinimalEngine:
         self.ledger_calls: list[OperationIntent] = []
         #: Every ``completeOperation`` it sent.
         self.completions: list[Completion] = []
-        #: Pending actions it created itself. **Always empty, by construction**: the engine's M09
-        #: client (``RunLedger``) has no ``createPendingAction``, so there is no code path that
-        #: could fill this (C44, repo rule 3). Kept because the conformance suite reads it.
+        #: Pending actions it created itself, read by the conformance suite: never an approval
+        #: (C44, repo rule 3). **Empty for this engine, by construction**: its M09 client
+        #: (``RunLedger``) has no ``createPendingAction``, so no code path could fill it. A coding
+        #: engine does create one -- the ``form`` action behind its "ask the human" tool -- and
+        #: records it here, so the suite's check reads what was created rather than a list nothing
+        #: can fill.
         self.created_actions: list[Any] = []
         #: What each tool call handed back to the agent, in order.
         self.returned_to_agent: list[ToolResult] = []

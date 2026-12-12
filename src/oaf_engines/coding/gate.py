@@ -1,7 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""The step gate: the one way the coding CLI reaches the run's provider route.
+"""The step gate: the one way a coding CLI reaches the run's provider route.
+
+**CLI-agnostic.** Nothing here knows which CLI is on the other side of the loopback socket: the
+gate speaks HTTP to whatever the CLI's base-URL setting points at it, and the rules it adds are the
+harness's, not one CLI's. What varies between providers -- which path is a model call, which query
+parameters go with it, where the body names the model, where the answer keeps its token counts --
+is a ``GateProtocol`` (``coding.protocols``), so the gate serves every protocol listed there and
+each engine's descriptor decides which of them its own runs may use.
 
 The CLI makes its model calls itself, so the engine cannot count them by calling the model the way
 the minimal engine does. It counts them here instead. The CLI's base-URL setting is this gate's
@@ -37,11 +44,12 @@ What the gate adds is the harness's step rule, the same as the minimal engine's:
   here and never sent. The code is read from the body: a ``403`` alone is also a provider refusing
   its key.
 
-``POST /v1/messages/count_tokens`` is forwarded without a step: it counts a prompt and generates
-nothing. Paths are matched **exactly** after the target is parsed with ``httpx.URL``
-(``validated_target``); a target with a fragment, ``..``, ``;`` or an encoded ``.`` or ``/`` is
-refused, and the forwarded request is rebuilt from the validated path and query, never from the raw
-target. Every other request is answered ``404`` and never forwarded.
+The protocol's **free paths** are forwarded without a step: they count a prompt and generate
+nothing (Anthropic's ``POST /v1/messages/count_tokens``). Paths are matched **exactly** after the
+target is parsed with ``httpx.URL`` (``validated_target``); a target with a fragment, ``..``, ``;``
+or an encoded ``.`` or ``/`` is refused, and the forwarded request is rebuilt from the validated
+path and query, never from the raw target. Every other request is answered ``404`` and never
+forwarded.
 
 **HTTP/1.1, one request per connection.** The CLI sends a JSON body with a length; the answer goes
 back chunked and the connection is closed after it, so no framing is ever guessed. Nothing here
@@ -61,7 +69,7 @@ from typing import Any
 import httpx
 from pydantic import SecretStr
 
-from oaf_engines.engine_a.stream_map import usage_of
+from oaf_engines.coding.protocols import ANTHROPIC_MESSAGES, GateProtocol
 from oaf_engines.minimal.engine import SPEND_REFUSED
 from oaf_engines.minimal.limits import StepBudget
 
@@ -71,6 +79,7 @@ __all__ = [
     "ModelGate",
     "UsageReader",
     "answer_usage",
+    "validated_target",
 ]
 
 #: The largest request body the gate reads. A model call with a long context is a few megabytes.
@@ -102,24 +111,21 @@ _HOP_BY_HOP = frozenset(
     }
 )
 
-_MESSAGES = "/v1/messages"
-_COUNT_TOKENS = "/v1/messages/count_tokens"
-#: The only paths the gate forwards, matched exactly: a model call, and a token count.
-ALLOWED_PATHS = frozenset({_MESSAGES, _COUNT_TOKENS})
-#: The only query parameters it forwards (the CLI marks beta requests with ``?beta=true``).
-ALLOWED_QUERY = frozenset({"beta"})
 # Never in a target the gate forwards, in any case: a parent segment, a path parameter, and the
 # encoded forms of ``.`` and ``/`` that an upstream may decode into one.
 _REFUSED_IN_TARGET = ("..", ";", "%2e", "%2f", "%5c", "\\")
 
 
-def validated_target(target: str) -> tuple[str, str] | None:
+def validated_target(
+    target: str, protocol: GateProtocol = ANTHROPIC_MESSAGES
+) -> tuple[str, str] | None:
     """``(path, query)`` for a target the gate may forward, or ``None``.
 
     Parsed with ``httpx.URL``, the library that sends the forwarded request, so the path the gate
     checks is the path it sends. Refused: a fragment, any of ``_REFUSED_IN_TARGET``, a path that is
-    not exactly one of ``ALLOWED_PATHS``, and a query parameter outside ``ALLOWED_QUERY``. The
-    forwarded request is rebuilt from the validated parts, never from the raw target.
+    not exactly one of the protocol's ``allowed_paths``, and a query parameter outside its
+    ``allowed_query``. The forwarded request is rebuilt from the validated parts, never from the
+    raw target.
     """
     lowered = target.lower()
     if "#" in target or any(bad in lowered for bad in _REFUSED_IN_TARGET):
@@ -131,7 +137,7 @@ def validated_target(target: str) -> tuple[str, str] | None:
     if url.fragment or url.host or url.scheme:
         return None
     path = url.path
-    if path not in ALLOWED_PATHS or url.raw_path.split(b"?", 1)[0].decode("ascii") != path:
+    if path not in protocol.allowed_paths or url.raw_path.split(b"?", 1)[0].decode("ascii") != path:
         return None
     query = url.query.decode("ascii")
     if query:
@@ -139,7 +145,7 @@ def validated_target(target: str) -> tuple[str, str] | None:
             names = {pair.split("=", 1)[0] for pair in query.split("&")}
         except ValueError:
             return None
-        if not names <= ALLOWED_QUERY:
+        if not names <= protocol.allowed_query:
             return None
     return path, query
 
@@ -166,30 +172,18 @@ _LINE_BYTES = 64 * 1024
 _WHOLE_BYTES = 16 * 1024 * 1024
 
 
-def _counted(event: Any) -> dict[str, Any] | None:
-    """The usage object a stream event carries: ``message_start`` (input) or ``message_delta``
-    (output, the final count)."""
-    if not isinstance(event, dict):
-        return None
-    if event.get("type") == "message_start":
-        message = event.get("message")
-        found = message.get("usage") if isinstance(message, dict) else None
-    elif event.get("type") == "message_delta":
-        found = event.get("usage")
-    else:
-        return None
-    return found if isinstance(found, dict) else None
-
-
 class UsageReader:
     """The token counts in a provider answer, read **as it passes**, chunk by chunk.
 
-    A streamed answer is read line by line and only the latest counts are kept, so the final
-    ``message_delta`` count is found however long the answer is; nothing else of it is held. A
-    whole answer is kept (up to ``_WHOLE_BYTES``) and parsed at the end. Trace only: the broker's
-    record is the usage of record (ADR 0001 rule 7)."""
+    A streamed answer is read line by line and only the latest counts are kept, so the last count
+    the protocol sends (Anthropic's ``message_delta``) is found however long the answer is;
+    nothing else of it is held. A whole answer is kept (up to ``_WHOLE_BYTES``) and parsed at the
+    end. Where each protocol keeps its counts, and what it calls them, is the ``GateProtocol``'s
+    (``coding.protocols``). Trace only: the broker's record is the usage of record (ADR 0001
+    rule 7)."""
 
-    def __init__(self, content_type: str) -> None:
+    def __init__(self, content_type: str, protocol: GateProtocol = ANTHROPIC_MESSAGES) -> None:
+        self._protocol = protocol
         self._streamed = "text/event-stream" in content_type
         self._raw: dict[str, Any] = {}
         self._line = bytearray()
@@ -221,7 +215,7 @@ class UsageReader:
         if not line.startswith(b"data:"):
             return
         try:
-            found = _counted(json.loads(line[5:]))
+            found = self._protocol.stream_usage(json.loads(line[5:]))
         except ValueError:
             return
         if found is not None:
@@ -231,20 +225,22 @@ class UsageReader:
         if self._streamed:
             if self._line and not self._skipping:
                 self._take(bytes(self._line))
-            return usage_of(self._raw)
+            return self._protocol.usage_of(self._raw)
         if self._whole_cut:
             return None
         try:
             whole = json.loads(bytes(self._whole))
         except ValueError:
             return None
-        found = whole.get("usage") if isinstance(whole, dict) else None
-        return usage_of(found) if isinstance(found, dict) else None
+        found = self._protocol.answer_usage(whole)
+        return self._protocol.usage_of(found) if found is not None else None
 
 
-def answer_usage(body: bytes, content_type: str) -> dict[str, Any] | None:
+def answer_usage(
+    body: bytes, content_type: str, protocol: GateProtocol = ANTHROPIC_MESSAGES
+) -> dict[str, Any] | None:
     """The token counts in a whole answer body (``UsageReader`` fed once)."""
-    reader = UsageReader(content_type)
+    reader = UsageReader(content_type, protocol)
     reader.feed(body)
     return reader.usage()
 
@@ -265,12 +261,14 @@ class ModelGate:
         on_step: Callable[[int], Awaitable[None]],
         cli_token: SecretStr,
         broker_token: SecretStr,
+        protocol: GateProtocol = ANTHROPIC_MESSAGES,
         transport: httpx.AsyncBaseTransport | None = None,
         on_answered: Callable[[GateCall], Awaitable[None]] | None = None,
     ) -> None:
         self._upstream = upstream.rstrip("/")
         self._cli_token = cli_token
         self._broker_token = broker_token
+        self._protocol = protocol
         self._model = model
         self._budget = budget
         self._on_step = on_step
@@ -291,6 +289,21 @@ class ModelGate:
         #: Models the CLI named that are not the pinned one (refused, never forwarded).
         self.refused_models: list[str] = []
         self.url = ""
+
+    @property
+    def protocol(self) -> GateProtocol:
+        """The provider protocol this gate serves (``coding.protocols``)."""
+        return self._protocol
+
+    def _step_allowed(self) -> bool:
+        """Whether a model call may still be sent: **no model call past ``max_steps``**. The one
+        place that rule is enforced, so a test can take it away and see its own check fail."""
+        return self._budget.allows()
+
+    def _model_allowed(self, named: Any) -> bool:
+        """Whether a call may name this model: **no silent model switch** (ADR 0001 rule 6). The
+        one place that rule is enforced, as ``_step_allowed`` is for the step budget."""
+        return bool(named == self._model)
 
     def _carries_cli_token(self, headers: list[tuple[str, str]]) -> bool:
         """Whether the request carries this box's CLI token, as its key or a bearer token."""
@@ -349,19 +362,24 @@ class ModelGate:
             # Not the CLI of this box: nothing is forwarded and no step is taken.
             await _answer_error(writer, 401, "authentication_error", "not this box's coding agent")
             return
-        valid = validated_target(target)
+        valid = validated_target(target, self._protocol)
         if method != "POST" or valid is None:
             await _answer_error(writer, 404, "not_found_error", "not a model call")
             return
         path, query = valid
-        is_call = path == _MESSAGES
+        is_call = path == self._protocol.call_path
         forwarded = path + (f"?{query}" if query else "")
         try:
-            named = json.loads(body).get("model")
-        except (ValueError, AttributeError):
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            # A body that is not a JSON object names no model, which is a different fault from
+            # naming the wrong one: it is refused here and never counted as a model switch.
             await _answer_error(writer, 400, "invalid_request_error", "the body is not JSON")
             return
-        if named != self._model:
+        named = self._protocol.model_of(parsed)
+        if not self._model_allowed(named):
             self.refused_models.append(str(named))
             await _answer_error(
                 writer,
@@ -377,9 +395,9 @@ class ModelGate:
             )
             return
         if is_call:
-            # ``allows`` and ``take`` with no await between them: two calls in flight at once
-            # cannot both take the last step.
-            if not self._budget.allows():
+            # ``_step_allowed`` and ``take`` with no await between them: two calls in flight at
+            # once cannot both take the last step.
+            if not self._step_allowed():
                 self.limit_hit = True
                 await _answer_error(
                     writer, 400, "invalid_request_error", "the run reached its max_steps limit"
@@ -437,7 +455,7 @@ class ModelGate:
                     head.append(f"{name}: {value}")
             head += ["Transfer-Encoding: chunked", "Connection: close", "", ""]
             writer.write("\r\n".join(head).encode("latin-1"))
-            counts = UsageReader(response.headers.get("content-type", ""))
+            counts = UsageReader(response.headers.get("content-type", ""), self._protocol)
             refused = is_call and response.status_code == 403
             error = bytearray()
             async for chunk in response.aiter_bytes():

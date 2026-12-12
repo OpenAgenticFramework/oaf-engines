@@ -4,6 +4,10 @@
 """The engine's side of the platform toolset: the socket the stdio tool server talks to, the
 toolset's own three tools, and the platform calls behind them.
 
+**CLI-agnostic.** Nothing here is particular to one coding CLI: a CLI reaches the toolset through
+the stdio tool server (``coding.toolset_server``), which every CLI of this shape starts the same
+way, and the only per-CLI part is the file that names it (``engine_a.cli.write_tool_servers``).
+
 M07 *Engine A* gives the CLI "a small platform-provided toolset — report progress, ask the human a
 question (a pending action), save an artifact (M18), search knowledge — so it behaves like other
 agents in the UI". The factory-first path (OpenAgenticFramework#149) builds the first three now;

@@ -24,9 +24,12 @@ plan step                              what the CLI does
 =====================================  ==========================================================
 
 Every model call goes through the engine's real step gate to a mock provider route, and every tool
-call through the engine's real toolset socket. Each spec carries a workspace and the output schema
-``{"type": "object"}``: engine A's answer is the CLI's text, and the schema is how a plan can make
-that answer invalid.
+call through the engine's real toolset socket. The suite's provider protocol is ``openai_chat``, so
+this file is also where the engine is measured end to end on a protocol that is not the pinned
+CLI's own (``coding.protocols``); the unit tests of each protocol are in ``tests/coding``.
+
+Each spec carries a workspace and the output schema ``{"type": "object"}``: engine A's answer is
+the CLI's text, and the schema is how a plan can make that answer invalid.
 
 Ten names are deselected (``ENGINE_A_DEFERRED`` in ``conftest.py``), each with its reason; the one
 ``REAL_ONLY`` name is skipped, as for the minimal engine.
@@ -69,6 +72,7 @@ from oaf_kernel.testing.m07_engines import (
     PlanStep,
 )
 
+from oaf_engines.coding.protocols import GATE_PROTOCOLS
 from oaf_engines.engine_a import ENGINE_ID, EngineA
 from oaf_engines.harness.record import RunRecord, read_effects, read_markers
 from oaf_engines.minimal.engine import IMAGE_DIGEST_UNSET
@@ -208,7 +212,10 @@ class EngineAHarness(MinimalEngineHarness):
         )
         steps, descriptors, runner = self.plant_tools(plan)
         script, repair = script_of(plan)
-        cli = FakeCli(script, repair)
+        # The suite's protocol is ``openai_chat``, so the step gate serves this run on that
+        # protocol's path and the fake CLI posts there: a CLI that spoke another protocol's path
+        # would be answered 404 by the gate, as a real one would.
+        cli = FakeCli(script, repair, call_path=GATE_PROTOCOLS[PROTOCOL].call_path)
         self.clis.append(cli)
 
         async def prepare(runner: ToolRunner, pins: Sequence[ToolPin]) -> list[ToolDescriptor]:

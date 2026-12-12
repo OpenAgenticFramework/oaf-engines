@@ -5,7 +5,7 @@
 
 Run on the runner host with the pinned CLI on ``PATH`` (installed from the vendor's package at
 ``CLI_VERSION``, or copied out of ``images/engine-a``) and no key: every model call goes through the
-engine's real step gate (``engine_a.gate``) to a stub provider route (``stub_provider``). The CLI
+engine's real step gate (``coding.gate``) to a stub provider route (``stub_provider``). The CLI
 is started exactly as the engine starts it (``build_argv``, ``build_env``, ``launch``): ``--bare``,
 a new empty ``HOME``, its per-box token, the task on stdin.
 
@@ -65,6 +65,7 @@ from stub_provider import (  # noqa: E402
     tool_use,
 )
 
+from oaf_engines.coding.gate import ModelGate  # noqa: E402
 from oaf_engines.engine_a.cli import (  # noqa: E402
     CLI_COMMAND,
     CLI_VERSION,
@@ -73,7 +74,6 @@ from oaf_engines.engine_a.cli import (  # noqa: E402
     build_env,
     launch,
 )
-from oaf_engines.engine_a.gate import ModelGate  # noqa: E402
 from oaf_engines.engine_a.stream_map import Init, Result, StreamMapper  # noqa: E402
 from oaf_engines.minimal.limits import StepBudget  # noqa: E402
 

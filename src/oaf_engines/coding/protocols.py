@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""The provider protocols the step gate can serve.
+
+The gate's rules are the harness's and belong to no protocol: a step before every model call, no
+call past ``max_steps``, no model but the pinned one, the broker's max-spend refusal ends the run
+(``coding.gate``). What *is* protocol-shaped is only this:
+
+* **which path is a model call**, and which path generates nothing and so takes no step
+  (Anthropic's ``count_tokens``; the OpenAI protocol has no such path, so it has none);
+* **which query parameters** the CLI may send with it (Anthropic marks beta requests
+  ``?beta=true``);
+* **where the body names the model**, which is what the no-silent-switch rule reads;
+* **where the answer keeps its token counts** — in a stream event and in a whole answer — and what
+  each provider calls them (``UsageNames``).
+
+A ``GateProtocol`` is those five answers and nothing else, so adding a protocol adds data, not a
+branch in the gate. ``GATE_PROTOCOLS`` maps M04's protocol name to one, and an engine's descriptor
+decides which of them its runs may use: the gate serving a protocol is not the same as an engine
+declaring it (``engine_a.adapter`` declares ``anthropic_messages`` only).
+
+**Not here yet:** ``bedrock_converse`` (the broker cannot sign SigV4 until P3-5e, ruling S0-6) and
+``gemini``, whose request names the model in the path rather than in the body, so it needs a path
+pattern rather than an exact path — a change to the gate's matching, not another row.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from oaf_kernel.providers import ProviderProtocol
+
+from oaf_engines.coding.stream import UsageNames, token_counts
+
+__all__ = [
+    "ANTHROPIC_MESSAGES",
+    "GATE_PROTOCOLS",
+    "OPENAI_CHAT",
+    "GateProtocol",
+]
+
+
+@dataclass(frozen=True)
+class GateProtocol:
+    """One provider protocol as the step gate needs to read it. See the module docstring."""
+
+    #: M04's name for it, the one a ``BoxRoute`` carries.
+    name: ProviderProtocol
+    #: The one path that is a model call: it takes a step and is reported before it is sent.
+    call_path: str
+    #: Paths forwarded without a step: they count a prompt and generate nothing.
+    free_paths: frozenset[str]
+    #: The only query parameters the gate forwards.
+    allowed_query: frozenset[str]
+    #: Where the request body names the model.
+    model_field: tuple[str, ...]
+    #: What this provider calls each token count.
+    usage_names: UsageNames
+    #: Where a streamed event keeps its usage object, by the event's ``type`` field. ``None`` as a
+    #: key means "any event": the OpenAI protocol sends counts on an ordinary chunk.
+    stream_usage_at: Mapping[str | None, tuple[str, ...]]
+    #: Where a whole (not streamed) answer keeps its usage object.
+    answer_usage_at: tuple[str, ...]
+
+    @property
+    def allowed_paths(self) -> frozenset[str]:
+        """Every path the gate forwards, matched exactly."""
+        return frozenset({self.call_path, *self.free_paths})
+
+    def model_of(self, body: Any) -> Any:
+        """The model this request names, as the body gives it (any type: the gate compares it with
+        the pinned name and refuses anything else, including ``None``)."""
+        return _at(body, self.model_field)
+
+    def usage_of(self, raw: Any) -> dict[str, Any] | None:
+        """``raw`` as M07's ``Usage`` fields, or ``None`` when it carries none."""
+        return token_counts(raw, self.usage_names)
+
+    def stream_usage(self, event: Any) -> Any:
+        """The usage object one event of a streamed answer carries, or ``None``."""
+        if not isinstance(event, Mapping):
+            return None
+        kind = event.get("type")
+        path = self.stream_usage_at.get(kind) if isinstance(kind, str) else None
+        if path is None:
+            # No event type to key on (the OpenAI protocol): the protocol's one place, if it has
+            # one. A protocol that keys on the type has no such entry, so an event it does not
+            # name carries nothing.
+            path = self.stream_usage_at.get(None)
+        if path is None:
+            return None
+        found = _at(event, path)
+        return found if isinstance(found, Mapping) else None
+
+    def answer_usage(self, whole: Any) -> Any:
+        """The usage object a whole answer carries, or ``None``."""
+        found = _at(whole, self.answer_usage_at)
+        return found if isinstance(found, Mapping) else None
+
+
+def _at(value: Any, path: tuple[str, ...]) -> Any:
+    for name in path:
+        if not isinstance(value, Mapping):
+            return None
+        value = value.get(name)
+    return value
+
+
+#: Anthropic's messages API: ``POST /v1/messages``, with ``count_tokens`` free of a step. The input
+#: count arrives in ``message_start`` and the final output count in ``message_delta``, so the last
+#: of each wins (``UsageReader`` keeps only the latest).
+ANTHROPIC_MESSAGES = GateProtocol(
+    name="anthropic_messages",
+    call_path="/v1/messages",
+    free_paths=frozenset({"/v1/messages/count_tokens"}),
+    allowed_query=frozenset({"beta"}),
+    model_field=("model",),
+    usage_names=UsageNames(
+        input_tokens=("input_tokens",),
+        output_tokens=("output_tokens",),
+        cached_tokens=("cache_read_input_tokens",),
+    ),
+    stream_usage_at={"message_start": ("message", "usage"), "message_delta": ("usage",)},
+    answer_usage_at=("usage",),
+)
+
+#: The OpenAI chat-completions API: ``POST /v1/chat/completions``. There is no token-counting path,
+#: so every forwarded request is a model call and takes a step. A streamed answer carries its
+#: counts on a chunk of its own (``stream_options.include_usage``), with no event type to key on.
+OPENAI_CHAT = GateProtocol(
+    name="openai_chat",
+    call_path="/v1/chat/completions",
+    free_paths=frozenset(),
+    allowed_query=frozenset(),
+    model_field=("model",),
+    usage_names=UsageNames(
+        input_tokens=("prompt_tokens",),
+        output_tokens=("completion_tokens",),
+        cached_tokens=("prompt_tokens_details", "cached_tokens"),
+    ),
+    stream_usage_at={None: ("usage",)},
+    answer_usage_at=("usage",),
+)
+
+#: Every protocol the gate can serve, by M04's name for it.
+GATE_PROTOCOLS: Mapping[ProviderProtocol, GateProtocol] = {
+    protocol.name: protocol for protocol in (ANTHROPIC_MESSAGES, OPENAI_CHAT)
+}

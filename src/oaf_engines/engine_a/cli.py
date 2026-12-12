@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""How the coding CLI is started: its arguments, its environment, its tool-server file, its process.
+"""How **this** coding CLI is started: its arguments, its settings, its tool-server file.
+
+This module and ``engine_a.stream_map`` are the per-CLI half of engine A (the seam is
+``coding.cli``); everything else -- the step gate, the toolset, the toolset server, the adapter --
+is CLI-agnostic and lives under ``oaf_engines.coding``. ``ClaudeCodeCli`` at the bottom is what the
+base engine is given.
 
 **Pointed at the broker, and at nothing else** (ADR 0019 rule 1, repo rule 1). The CLI's base-URL
 setting is the engine's step gate, which forwards to the run's provider broker route
-(``engine_a.gate``), and its API-key setting is a **token of its own, random per box**, which only
+(``coding.gate``), and its API-key setting is a **token of its own, random per box**, which only
 the gate accepts. The gate swaps it for the broker token, so the broker token is never in the CLI's
 environment, nor in that of the agent's shell commands. Its environment is **built**, never
 inherited: only ``ENV_PASSED`` is copied from the box's own, so whatever else the box was started
@@ -25,19 +30,25 @@ CLI's file and shell tools inside the workspace, and the platform toolset, and n
 person at a terminal nobody is at.
 """
 
-import asyncio
-import contextlib
 import json
 import os
-import signal
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol
 
 from pydantic import SecretStr
 
-from oaf_engines.engine_a.toolset_server import SERVER_NAME
+from oaf_engines.coding.cli import (
+    ENV_PASSED,
+    CliInvocation,
+    CliLauncher,
+    CliProcess,
+    CliSession,
+    launch,
+)
+from oaf_engines.coding.stream import StreamSource
+from oaf_engines.coding.toolset_server import SERVER_NAME, TOOLSET_SERVER_MODULE
+from oaf_engines.engine_a.stream_map import StreamMapper
 
 __all__ = [
     "BUILTIN_TOOLS",
@@ -45,7 +56,9 @@ __all__ = [
     "CLI_PACKAGE",
     "CLI_VERSION",
     "ENV_PASSED",
+    "EXPECTED_KEY_SOURCE",
     "LOGIN_SETTINGS",
+    "ClaudeCodeCli",
     "CliInvocation",
     "CliLauncher",
     "CliProcess",
@@ -63,12 +76,13 @@ CLI_VERSION = "2.1.312"
 #: The command the package installs.
 CLI_COMMAND = "claude"
 
+#: Where this CLI must say its API key came from: the API-key setting, which holds its per-box
+#: token. Anything else is a login or a key helper, and the run is stopped.
+EXPECTED_KEY_SOURCE = "ANTHROPIC_API_KEY"
+
 #: The CLI's own tools the agent gets: files and a shell, inside the box. No web tools: the box
 #: reaches the outside only through broker routes, and a tool that cannot work is noise.
 BUILTIN_TOOLS: tuple[str, ...] = ("Bash", "Edit", "Glob", "Grep", "Read", "Write")
-
-#: The only variables copied from the box's environment. None holds a secret.
-ENV_PASSED: tuple[str, ...] = ("PATH", "LANG", "LC_ALL", "TZ")
 
 #: Settings that would give the CLI a credential other than its per-box token, or another place to
 #: send it. Never copied (the environment is built from ``ENV_PASSED`` only); listed so a test can
@@ -112,27 +126,6 @@ _QUIET: dict[str, str] = {
     "MCP_TIMEOUT": "30000",
 }
 
-#: How much of the CLI's stderr is kept for the run's log when it exits badly.
-_STDERR_TAIL = 4096
-#: How long the CLI gets to stop on SIGTERM before SIGKILL.
-_KILL_GRACE_S = 5.0
-#: The longest stdout line read from the CLI.
-_LINE_LIMIT = 16 * 1024 * 1024
-
-
-@dataclass(frozen=True)
-class CliInvocation:
-    """One start of the CLI. ``env`` holds the CLI's token, so ``repr`` names keys only."""
-
-    argv: tuple[str, ...]
-    env: Mapping[str, str] = field(repr=False)
-    cwd: str
-    stdin: str = field(repr=False)
-
-    def __repr__(self) -> str:
-        return f"CliInvocation(argv={self.argv!r}, env_keys={sorted(self.env)!r}, cwd={self.cwd!r})"
-
-
 #: Where the CLI keeps a login, relative to a home directory.
 _LOGIN_FILES: tuple[str, ...] = (".claude", ".claude.json", ".config/claude")
 
@@ -159,30 +152,14 @@ def login_state(homes: "tuple[Path, ...] | None" = None) -> list[str]:
     return sorted(set(found))
 
 
-class CliProcess(Protocol):
-    """A running CLI: its stdout lines, its exit, and a way to end it."""
-
-    def lines(self) -> AsyncIterator[str]: ...
-
-    async def wait(self) -> int: ...
-
-    async def kill(self) -> None: ...
-
-    @property
-    def stderr_tail(self) -> str: ...
-
-
-CliLauncher = Callable[[CliInvocation], Awaitable[CliProcess]]
-
-
 def write_tool_servers(directory: Path, *, python: str, socket_path: str) -> Path:
-    """The CLI's tool-server file: the platform toolset, started as this package's stdio server."""
+    """The CLI's tool-server file: the platform toolset, started as the base's stdio server."""
     config = {
         "mcpServers": {
             SERVER_NAME: {
                 "type": "stdio",
                 "command": python,
-                "args": ["-m", "oaf_engines.engine_a.toolset_server", "--socket", socket_path],
+                "args": ["-m", TOOLSET_SERVER_MODULE, "--socket", socket_path],
                 "env": {},
             }
         }
@@ -249,7 +226,7 @@ def build_env(
     env.update(_QUIET)
     env["HOME"] = str(home)
     env["ANTHROPIC_BASE_URL"] = gate_url
-    # The CLI's own token, never the broker token: only the gate accepts it (``engine_a.gate``).
+    # The CLI's own token, never the broker token: only the gate accepts it (``coding.gate``).
     env["ANTHROPIC_API_KEY"] = cli_token.get_secret_value()
     for name in _MODEL_SETTINGS:
         env[name] = model
@@ -258,73 +235,51 @@ def build_env(
     return env
 
 
-class _Subprocess:
-    def __init__(self, process: asyncio.subprocess.Process) -> None:
-        self._process = process
-        self._tail = bytearray()
-        self._stderr = asyncio.create_task(self._drain_stderr())
+class ClaudeCodeCli:
+    """``coding.cli.CodingCli`` for the CLI of design 6.6: the four answers the base engine needs,
+    each one of this module's functions.
 
-    async def _drain_stderr(self) -> None:
-        stream = self._process.stderr
-        if stream is None:
-            return
-        while chunk := await stream.read(4096):
-            self._tail += chunk
-            del self._tail[:-_STDERR_TAIL]
+    ``python`` is the interpreter the tool-server file names (this package's own, so the stdio
+    server runs with the engine's dependencies); ``launcher`` is how the process is started, which
+    a test replaces with a fake CLI."""
+
+    def __init__(self, *, launcher: CliLauncher = launch, python: str = sys.executable) -> None:
+        self._launch = launcher
+        self._python = python
+
+    def __repr__(self) -> str:
+        return f"ClaudeCodeCli(python={self._python!r})"
 
     @property
-    def stderr_tail(self) -> str:
-        return self._tail.decode("utf-8", errors="replace")
+    def key_source(self) -> str:
+        return EXPECTED_KEY_SOURCE
 
-    async def lines(self) -> AsyncIterator[str]:
-        stream = self._process.stdout
-        if stream is None:
-            return
-        while True:
-            try:
-                raw = await stream.readline()
-            except ValueError:
-                # A line longer than the limit: what was read is dropped, the stream goes on.
-                continue
-            if not raw:
-                return
-            yield raw.decode("utf-8", errors="replace")
+    def tool_server_file(self, directory: Path, *, socket_path: str) -> Path:
+        return write_tool_servers(directory, python=self._python, socket_path=socket_path)
 
-    async def wait(self) -> int:
-        code = await self._process.wait()
-        with contextlib.suppress(asyncio.CancelledError):
-            await self._stderr
-        return code
+    def invocation(self, session: CliSession, *, stdin: str, resume: bool) -> CliInvocation:
+        return CliInvocation(
+            argv=build_argv(
+                model=session.model,
+                tool_servers=session.tool_servers,
+                system_prompt_file=session.system_prompt_file,
+                session_id=session.session_id,
+                resume=resume,
+            ),
+            env=build_env(
+                gate_url=session.gate_url,
+                cli_token=session.cli_token,
+                model=session.model,
+                home=session.home,
+                max_tokens=session.max_tokens,
+                box_env=session.box_env,
+            ),
+            cwd=session.workspace,
+            stdin=stdin,
+        )
 
-    async def kill(self) -> None:
-        if self._process.returncode is not None:
-            return
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self._process.pid, signal.SIGTERM)
-        try:
-            await asyncio.wait_for(self._process.wait(), _KILL_GRACE_S)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self._process.pid, signal.SIGKILL)
-            await self._process.wait()
+    def mapper(self) -> StreamSource:
+        return StreamMapper()
 
-
-async def launch(invocation: CliInvocation) -> CliProcess:
-    """The default ``CliLauncher``: the CLI as a child process in its own process group, so
-    stopping it stops the tool server and every shell command it started."""
-    process = await asyncio.create_subprocess_exec(
-        *invocation.argv,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=dict(invocation.env),
-        cwd=invocation.cwd,
-        start_new_session=True,
-        limit=_LINE_LIMIT,
-    )
-    assert process.stdin is not None
-    process.stdin.write(invocation.stdin.encode("utf-8"))
-    with contextlib.suppress(ConnectionError):
-        await process.stdin.drain()
-    process.stdin.close()
-    return _Subprocess(process)
+    async def launch(self, invocation: CliInvocation) -> CliProcess:
+        return await self._launch(invocation)
