@@ -94,7 +94,7 @@ class _Engines(Mapping[str, type[MinimalEngine]]):
     A coding engine pulls in its CLI driver, the shared gate and the toolset server, none of which
     a run of the minimal engine uses, and every box paid for that import before it could start. So
     a lookup of the minimal engine answers without them; any other lookup, or listing the engines,
-    imports them.
+    imports all of them.
     """
 
     def __init__(self) -> None:

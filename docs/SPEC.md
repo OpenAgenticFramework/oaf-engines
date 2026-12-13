@@ -220,8 +220,8 @@ waits: P3-6a measured `can_resume` false for `engine_a.claude_code@0.1.0` (M09 *
    (`test_engine_a_refuses_subscription_login_settings`;
    `tests/opencode/test_adapter.py::test_no_login_and_no_other_configuration_reaches_the_cli`). Vertex is
    refused in phase 3 (`engine.provider_unsupported`; phase 3 Gaps 6). For opencode the whole
-   configuration is one document the engine builds (`OPENCODE_CONFIG_CONTENT`), the CLI is told to read no
-   project configuration, and its model catalogue is not fetched, so the only provider it has is the step
+   configuration is one document the engine builds (`OPENCODE_CONFIG_CONTENT`), a workspace that
+   carries opencode configuration is refused before the CLI starts, and its model catalogue is not fetched, so the only provider it has is the step
    gate and the only key is this box's own token.
 3. **Git credentials never enter the box** (phase 6 Gaps G1): the token is minted and injected by the broker
    on the `github_git` / `github_api` routes. No token in the workspace git config or environment.

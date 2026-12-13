@@ -94,7 +94,7 @@ from oaf_kernel.providers import ToolCallPart
 from oaf_kernel.providers.structured import schema_errors
 from pydantic import SecretStr
 
-from oaf_engines.coding.cli import CliInvocation, CliProcess, CliSession, CodingCli
+from oaf_engines.coding.cli import CliInvocation, CliProcess, CliRefused, CliSession, CodingCli
 from oaf_engines.coding.gate import GateCall, ModelGate
 from oaf_engines.coding.protocols import GATE_PROTOCOLS, GateProtocol
 from oaf_engines.coding.stream import Init, Log, Result
@@ -380,6 +380,8 @@ class CodingCliEngine(MinimalEngine):
             return Finished(
                 output=self._masked(output), files=tuple(self.files), usage_known=usage is not None
             )
+        except CliRefused as refused_start:
+            return await self._fail(sink, "engine.setting_unsupported", str(refused_start))
         finally:
             if self._process is not None:
                 await self._process.kill()
@@ -482,6 +484,16 @@ class CodingCliEngine(MinimalEngine):
                 sink,
                 "engine.cli_exited",
                 f"the coding agent stopped (exit {run.exit_code}) without a result",
+            )
+        if run.result.ok and not run.result.closing and run.exit_code != 0:
+            # The CLI's latest text, and then a process that did not end by itself: killed, out of
+            # memory or crashed. What it said on the way is not the run's answer.
+            if run.stderr_tail.strip():
+                await self._log(sink, "coding agent stderr: " + run.stderr_tail.strip()[-2000:])
+            return await self._fail(
+                sink,
+                "engine.cli_exited",
+                f"the coding agent stopped (exit {run.exit_code}) before it finished",
             )
         if not run.result.ok:
             failed = [call for call in gate.calls if not call.ok]

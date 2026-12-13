@@ -31,7 +31,9 @@ anything else         nothing, or a ``Log`` line holding the text when the line 
 the session goes idle, and the last thing on stdout is whatever part ended last. So a ``Result`` is
 reported for **every** finished text part, and the base keeps the latest — which is the final
 answer, with the run's token counts as they stood. An ``error`` line reports a ``Result`` that did
-not finish, so an error after the last text is what the run ends on; a process that printed no text
+not finish, so an error after the last text is what the run ends on. A text is not a closing line
+(``Result.closing`` is false), so the base takes it as the answer only when the process exits with
+``0``: a CLI killed half way has said something and finished nothing. A process that printed no text
 at all reports no ``Result`` and the base ends the run with ``engine.cli_exited``.
 
 **Bounded.** M09 caps an event payload at 64 KiB, and a log line is read by a person, so every line
@@ -194,7 +196,12 @@ class StreamMapper:
 
     def _result(self, *, ok: bool, text: str, subtype: str) -> Result:
         return Result(
-            ok=ok, text=text, subtype=subtype, usage=self._usage(), session_id=self._session
+            ok=ok,
+            text=text,
+            subtype=subtype,
+            usage=self._usage(),
+            session_id=self._session,
+            closing=False,
         )
 
     def _add(self, raw: Any) -> dict[str, Any] | None:

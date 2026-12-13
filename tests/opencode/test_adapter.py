@@ -248,6 +248,26 @@ async def test_a_cli_that_exits_without_a_text_part_is_cli_exited(tmp_path: Path
     assert any("stderr" in e.payload.get("line", "") for e in sink.events)
 
 
+async def test_text_and_then_a_crash_is_not_an_answer(tmp_path: Path) -> None:
+    """The CLI says something before it works. Killed after that, it has answered nothing."""
+    cli = FakeCli([Model(), Say("I will look at the files first"), Crash(137)])
+    outcome, sink = await _run(build_engine(cli), opencode_spec(tmp_path))
+    assert outcome.outcome == "failed" and outcome.code == "engine.cli_exited"
+    assert "exit 137" in outcome.message
+    assert "run.output.produced" not in [e.type for e in sink.events]
+
+
+async def test_a_workspace_with_opencode_configuration_is_refused_before_the_cli_starts(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".opencode" / "plugin").mkdir(parents=True)
+    cli = FakeCli([Model(), Say("four")])
+    outcome, _ = await _run(build_engine(cli), opencode_spec(tmp_path))
+    assert outcome.outcome == "failed" and outcome.code == "engine.setting_unsupported"
+    assert str(tmp_path / ".opencode") in outcome.message
+    assert cli.invocations == []
+
+
 async def test_a_provider_error_is_llm_error(tmp_path: Path) -> None:
     outcome, _ = await _run(build_engine(FakeCli([Model(fails=True)])), opencode_spec(tmp_path))
     assert outcome.code == "engine.llm_error" and "500" in outcome.message

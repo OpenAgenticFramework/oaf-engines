@@ -291,6 +291,23 @@ jobs:
             *"Third-party notices"*) echo "the notice is in the image" ;;
             *) echo "the notice is not in the image: $out"; exit 1 ;;
           esac
+          for text in opencode-MIT LGPL-2.0 LGPL-2.1; do
+            docker run --rm --read-only --entrypoint test oaf-engines-opencode:ci \
+              -s "/opt/oaf/licenses/$text.txt" || { echo "no licence text $text"; exit 1; }
+          done
+      # The fake CLI in the tests is written from the same reading of upstream as the engine, so
+      # only the real binary can say the reading is wrong. No key and no network: a stub answers.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: the engine drives the real opencode from the image
+        run: |
+          mkdir -p "$RUNNER_TEMP/opencode-bin"
+          cid=$(docker create oaf-engines-opencode:ci)
+          docker cp "$cid:/usr/local/bin/opencode" "$RUNNER_TEMP/opencode-bin/opencode"
+          docker rm "$cid" >/dev/null
+          uv python install 3.12
+          uv sync --frozen
+          PATH="$RUNNER_TEMP/opencode-bin:$PATH" OAF_REAL_CLI=1 \
+            uv run pytest -q tests/opencode/test_real_cli.py
 
       - if: always()
         run: docker image rm -f oaf-engines-minimal:ci oaf-engines-ingestion:ci oaf-engines-engine-a:ci oaf-engines-opencode:ci || true

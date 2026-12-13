@@ -1,7 +1,7 @@
 # Third-party notices — `oaf-engines-opencode`
 
-This image carries one third-party program, **opencode**, and that program statically links a
-component under the **LGPL-2**. Both are recorded here, with the upstream URLs each statement was
+This image carries one third-party program, **opencode**, and that program statically links
+components under the **LGPL-2** and **LGPL-2.1**. All are recorded here, with the upstream URLs each statement was
 checked against. The image ships this file at `/opt/oaf/THIRD_PARTY_NOTICES.md`, and the image's
 `org.opencontainers.image.licenses` label names the licences in it.
 
@@ -52,8 +52,26 @@ modify the library and relink. They can, and no part of this image stands in the
    JavaScriptCore: clone `oven-sh/WebKit` into `vendor/WebKit`, check out the revision in
    `WEBKIT_VERSION`, and rebuild Bun.
 3. Rebuilding opencode with that Bun produces a binary with the modified library in place of this
-   one. Replacing it in a box is one `docker build` of `images/engine-opencode` with
-   `--build-arg CLI_PACKAGE`/`CLI_VERSION`, or a `COPY` over `/usr/local/bin/opencode`.
+   one. An image that uses it is this one with a `COPY` over `/usr/local/bin/opencode`.
+
+## TinyCC, inside opencode's binary (LGPL-2.1)
+
+The same Bun page lists **TinyCC** among the libraries Bun statically links, under the **LGPL v2.1**.
+Its source is <https://github.com/TinyCC/tinycc>, the copy Bun builds is <https://github.com/oven-sh/tinycc>,
+and it is replaced the same way: rebuild Bun with the modified library, then opencode with that Bun.
+
+Bun's page also lists the permissively licensed libraries it links (MIT, BSD, Apache-2.0, zlib and
+others) with the licence of each.
+
+## Licence texts
+
+The full texts are in the image beside this file, in `/opt/oaf/licenses/`:
+
+| file | licence | for |
+|---|---|---|
+| `opencode-MIT.txt` | MIT, copied from opencode `v1.19.6` | opencode |
+| `LGPL-2.0.txt` | GNU Library General Public License 2 | JavaScriptCore and WebKit |
+| `LGPL-2.1.txt` | GNU Lesser General Public License 2.1 | TinyCC |
 
 Nothing in this image is linked against the LGPL component itself: the platform's own code is
 Python (Apache-2.0) and talks to opencode as a **separate program**, over its command line, its

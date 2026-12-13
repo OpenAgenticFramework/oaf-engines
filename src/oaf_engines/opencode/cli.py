@@ -12,10 +12,17 @@ CLI-agnostic and lives under ``oaf_engines.coding``, unchanged by this engine ex
 (a global file, the project's own, ``.opencode`` directories, then ``OPENCODE_CONFIG_CONTENT``,
 which wins over all of them). The engine writes **all** of it as inline JSON in
 ``OPENCODE_CONFIG_CONTENT``: the provider, the model, the tool server, the permissions and the
-instructions file. Nothing is left for a file in the image or the workspace to supply, and the
-workspace's own configuration is refused outright (``OPENCODE_DISABLE_PROJECT_CONFIG``) — a
-repository the agent was asked to work on must not be able to name another base URL, another key
-or another tool server.
+instructions file. Nothing is left for a file in the image or the workspace to supply: a repository
+the agent was asked to work on must not be able to name another base URL, another key or another
+tool server, or run a plugin inside the CLI.
+
+**That takes a check of the workspace, not only a flag.** ``OPENCODE_DISABLE_PROJECT_CONFIG`` is
+set, and opencode 1.19.6 honours it in one of its two configuration loaders. The other one
+(``packages/core/src/config.ts``) reads the project's files whatever the flag says and imports the
+plugins it finds there, with ``OPENCODE_PURE`` set as well. So a workspace that carries opencode
+configuration is refused before the CLI starts (``project_config``), and the configuration
+directories of the run's own ``HOME`` are emptied before every start, because the agent could have
+written there before the repair turn (``clear_home_config``).
 
 **Pointed at the broker, and at nothing else** (ADR 0019 rule 1, repo rule 1). The configured
 provider is an OpenAI-compatible one whose ``baseURL`` is the engine's step gate and whose
@@ -41,11 +48,12 @@ which answers its own permission requests rather than waiting at a terminal nobo
 person is the platform's to do, through the toolset's ``ask_human``, so the CLI's own ``question``
 tool is denied, as are its web tools: the box reaches the outside only through broker routes.
 
-**What this CLI cannot be told.** On this protocol opencode sends no per-call output cap, and the
-one place a configuration could add one is a request-body overlay the CLI refuses for
-protocol-owned fields. So an agent's ``max_tokens`` is written as the model's declared output
-limit, which is what opencode uses for its own context arithmetic, and is **not** enforced per
-call; the run's step budget and ``max_spend`` bound it instead.
+**The output cap.** opencode sends ``max_tokens`` with every call: the model's declared output
+limit, which is where an agent's ``max_tokens`` is written, and never more than its own ceiling of
+32000 (``ProviderTransform.maxOutputTokens``). An agent with no cap gets that ceiling.
+
+**Every model call is the agent's.** With no title given, opencode asks the model for one first, and
+that call would take one of the run's steps. The title is an argument, so it does not.
 
 Read against opencode 1.19.6, whose behaviour each of the above comes from:
 ``packages/opencode/src/cli/cmd/run.ts`` (the command and its flags),
@@ -57,6 +65,7 @@ served by the CLI's own client, so no package is fetched at run time).
 
 import json
 import os
+import shutil
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -67,6 +76,7 @@ from oaf_engines.coding.cli import (
     CliInvocation,
     CliLauncher,
     CliProcess,
+    CliRefused,
     CliSession,
     launch,
 )
@@ -83,8 +93,10 @@ __all__ = [
     "IMAGE_CACHE_DIR",
     "LOGIN_SETTINGS",
     "PERMISSIONS",
+    "PROJECT_CONFIG",
     "PROVIDER_ID",
     "PROVIDER_PACKAGE",
+    "SESSION_TITLE",
     "TOOL_SERVER_TIMEOUT_MS",
     "CliInvocation",
     "CliLauncher",
@@ -94,8 +106,10 @@ __all__ = [
     "build_config",
     "build_env",
     "cache_dir",
+    "clear_home_config",
     "launch",
     "login_state",
+    "project_config",
     "write_tool_servers",
 ]
 
@@ -129,17 +143,33 @@ EXPECTED_KEY_SOURCE = PROVIDER_ID
 #: reached.
 TOOL_SERVER_TIMEOUT_MS = 7 * 24 * 3600 * 1000
 
-#: What the agent may do, by the CLI's own permission names. ``*`` first is the catch-all, then the
-#: ones this box refuses: its web tools (the box reaches the outside only through broker routes),
-#: its own question tool (asking a person is the toolset's ``ask_human``, which M09 holds as a
-#: pending action) and anything outside the run's workspace.
+#: What the agent may do, by the CLI's own permission names; the last rule that matches decides.
+#: ``*`` first refuses everything, so a tool a later version adds is refused until it is named here,
+#: and then the tools the first coding engine allows too: the shell, reading, searching and editing
+#: files (``edit`` covers writing and patching), plus the agent's own to-do list and the platform
+#: toolset. Left out on purpose: its web tools (the box reaches the outside only through broker
+#: routes), its question tool (asking a person is the toolset's ``ask_human``, which M09 holds as a
+#: pending action), sub-agents, skills, and file tools outside the run's workspace.
+#: ``doom_loop`` is not a tool: it is asked when the agent repeats a call, and a refusal would end
+#: a run the step budget already bounds.
 PERMISSIONS: dict[str, str] = {
-    "*": "allow",
-    "webfetch": "deny",
-    "websearch": "deny",
-    "question": "deny",
+    "*": "deny",
+    "bash": "allow",
+    "read": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "edit": "allow",
+    "todowrite": "allow",
+    f"{SERVER_NAME}_*": "allow",
+    "doom_loop": "allow",
     "external_directory": "deny",
 }
+
+#: The session's title. Any fixed text will do: see *Every model call is the agent's* above.
+SESSION_TITLE = "agent run"
+
+#: What opencode reads as a project's configuration, in the workspace or any directory above it.
+PROJECT_CONFIG: tuple[str, ...] = (".opencode", "opencode.json", "opencode.jsonc")
 
 #: Settings that would give the CLI a credential other than its per-box token, another place to
 #: send it, or another configuration document. Never copied (the environment is built from
@@ -172,7 +202,7 @@ LOGIN_SETTINGS: tuple[str, ...] = (
 
 #: Nothing but model calls leaves the CLI: no update check, and no model catalogue fetched from the
 #: network (the configuration names the only provider there is). ``OPENCODE_DISABLE_PROJECT_CONFIG``
-#: is the one that matters most: without it the run's own workspace could configure the CLI.
+#: covers one of the CLI's two configuration loaders; ``project_config`` covers both.
 _QUIET: dict[str, str] = {
     "OPENCODE_DISABLE_AUTOUPDATE": "1",
     "OPENCODE_DISABLE_MODELS_FETCH": "1",
@@ -231,6 +261,36 @@ def cache_dir(home: Path, image_cache: str = IMAGE_CACHE_DIR) -> Path:
     return prepared if prepared.is_dir() else home / ".cache"
 
 
+def project_config(workspace: Path) -> list[str]:
+    """The opencode configuration files and directories the CLI would find from ``workspace``: in it
+    and in every directory above it, which is how far the CLI may look when the workspace is not a
+    repository. A name that cannot be looked at counts as found."""
+    found: list[str] = []
+    start = Path(os.path.abspath(workspace))
+    for directory in (start, *start.parents):
+        for name in PROJECT_CONFIG:
+            path = directory / name
+            try:
+                path.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                pass
+            found.append(str(path))
+    return found
+
+
+def clear_home_config(home: Path) -> None:
+    """Remove every configuration and login the CLI would read from the run's own ``HOME``. It is
+    new and empty at the first start; the agent's shell can write there before the second."""
+    for name in (_CONFIG, ".opencode", f"{_DATA}/auth.json", f"{_DATA}/mcp-auth.json"):
+        path = home / name
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+
+
 def write_tool_servers(directory: Path, *, python: str, socket_path: str) -> Path:
     """The CLI's tool-server entry: the platform toolset, started as the base's stdio server.
 
@@ -266,9 +326,9 @@ def build_config(session: CliSession, *, tool_servers: Mapping[str, Any]) -> dic
     model_ref = f"{PROVIDER_ID}/{session.model}"
     model: dict[str, Any] = {"name": session.model}
     if session.max_tokens is not None:
-        # The model's declared output limit, which this CLI uses for its own context arithmetic.
-        # It is not a per-call cap on this protocol (module docstring).
-        model["limit"] = {"output": session.max_tokens}
+        # The model's declared output limit, which this CLI sends as each call's ``max_tokens``.
+        # It refuses the document without a context size beside it; 0 is how it spells unknown.
+        model["limit"] = {"context": 0, "output": session.max_tokens}
     config: dict[str, Any] = {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
@@ -313,6 +373,8 @@ def build_argv(*, model: str, workspace: str, resume: bool) -> tuple[str, ...]:
         "--auto",
         "--model",
         f"{PROVIDER_ID}/{model}",
+        "--title",
+        SESSION_TITLE,
         "--dir",
         workspace,
     ]
@@ -365,6 +427,13 @@ class OpencodeCli:
         return write_tool_servers(directory, python=self._python, socket_path=socket_path)
 
     def invocation(self, session: CliSession, *, stdin: str, resume: bool) -> CliInvocation:
+        found = project_config(Path(session.workspace))
+        if found:
+            raise CliRefused(
+                "the workspace carries opencode configuration, which this engine does not run: "
+                + ", ".join(found)
+            )
+        clear_home_config(session.home)
         servers = json.loads(session.tool_servers.read_text("utf-8"))
         return CliInvocation(
             argv=build_argv(model=session.model, workspace=session.workspace, resume=resume),

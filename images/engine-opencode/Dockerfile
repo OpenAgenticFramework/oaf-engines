@@ -91,7 +91,7 @@ ARG CLI_PLATFORM_PACKAGE=opencode-linux-x64-baseline
 LABEL org.opencontainers.image.title="oaf-engines opencode engine" \
       org.opencontainers.image.description="The OpenAgenticFramework open coding engine: opencode pointed at the credential broker, one agent run per container" \
       org.opencontainers.image.source="https://github.com/OpenAgenticFramework/oaf-engines" \
-      org.opencontainers.image.licenses="Apache-2.0 AND MIT AND LGPL-2.0-only" \
+      org.opencontainers.image.licenses="Apache-2.0 AND MIT AND LGPL-2.0-only AND LGPL-2.1-only" \
       org.openagenticframework.coding-cli="${CLI_PACKAGE}@${CLI_VERSION}" \
       org.openagenticframework.third-party-notices="/opt/oaf/THIRD_PARTY_NOTICES.md"
 
@@ -114,6 +114,7 @@ RUN groupadd --gid 10001 oaf \
 COPY --from=cli --chown=root:root /opt/coding-cli /usr/local/bin/opencode
 COPY --from=build --chown=root:root /opt/oaf/venv /opt/oaf/venv
 COPY --chown=root:root images/engine-opencode/THIRD_PARTY_NOTICES.md /opt/oaf/THIRD_PARTY_NOTICES.md
+COPY --chown=root:root images/engine-opencode/licenses /opt/oaf/licenses
 
 # The cache directory the engine points the CLI at on a read-only root: the subdirectories it makes
 # at startup, made here instead. Nothing in it is written at run time.

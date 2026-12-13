@@ -25,15 +25,19 @@ from oaf_engines.opencode.cli import (
     IMAGE_CACHE_DIR,
     LOGIN_SETTINGS,
     PERMISSIONS,
+    PROJECT_CONFIG,
     PROVIDER_ID,
     PROVIDER_PACKAGE,
+    SESSION_TITLE,
     TOOL_SERVER_TIMEOUT_MS,
     OpencodeCli,
     build_argv,
     build_config,
     build_env,
     cache_dir,
+    clear_home_config,
     login_state,
+    project_config,
     write_tool_servers,
 )
 from tests.fixtures import BROKER_TOKEN, MODEL_NAME
@@ -123,9 +127,20 @@ def test_the_agent_gets_no_web_tools_no_question_tool_and_nothing_outside_the_wo
     prompt; and a tool call outside the run's workspace is refused."""
     permission = _config(tmp_path)["permission"]
     assert permission == PERMISSIONS
-    assert permission["*"] == "allow"
-    for denied in ("webfetch", "websearch", "question", "external_directory"):
-        assert permission[denied] == "deny", denied
+    # Refused unless named, and named first: the last rule that matches decides.
+    assert next(iter(permission.items())) == ("*", "deny")
+    assert permission["external_directory"] == "deny"
+    allowed = {name for name, answer in permission.items() if answer == "allow"}
+    assert allowed == {
+        "bash",
+        "read",
+        "glob",
+        "grep",
+        "edit",
+        "todowrite",
+        f"{SERVER_NAME}_*",
+        "doom_loop",
+    }
 
 
 def test_the_system_prompt_is_a_file_the_document_points_at(tmp_path: Path) -> None:
@@ -136,11 +151,13 @@ def test_the_system_prompt_is_a_file_the_document_points_at(tmp_path: Path) -> N
 
 
 def test_an_agents_output_cap_is_the_models_declared_limit(tmp_path: Path) -> None:
-    """This CLI sends no per-call output cap on this protocol, so an agent's ``max_tokens`` goes
-    where the CLI does read it: the model's declared output limit, used for its own context
-    arithmetic. The run's step budget and ``max_spend`` are what bound it."""
+    """The CLI sends the model's declared output limit as each call's ``max_tokens``, so that is
+    where an agent's cap is written (``test_real_cli.py`` reads it back from the calls)."""
     with_cap = _config(tmp_path, max_tokens=4096)
-    assert with_cap["provider"][PROVIDER_ID]["models"][MODEL_NAME]["limit"] == {"output": 4096}
+    assert with_cap["provider"][PROVIDER_ID]["models"][MODEL_NAME]["limit"] == {
+        "context": 0,
+        "output": 4096,
+    }
     without = _config(tmp_path, max_tokens=None)
     assert "limit" not in without["provider"][PROVIDER_ID]["models"][MODEL_NAME]
 
@@ -164,6 +181,8 @@ def test_the_cli_runs_non_interactively_with_json_output_and_no_prompt_to_a_pers
     # Answers its own permission requests rather than waiting at a terminal nobody is at. An
     # explicit "deny" in the document still stands.
     assert "--auto" in argv
+    # A session with no title costs a model call to name it, and that call would be a step.
+    assert argv[argv.index("--title") + 1] == SESSION_TITLE
     assert argv[argv.index("--model") + 1] == f"{PROVIDER_ID}/{MODEL_NAME}"
     assert argv[argv.index("--dir") + 1] == "/w/space"
     assert "--continue" not in argv
@@ -228,6 +247,37 @@ def test_the_workspaces_own_configuration_is_refused(tmp_path: Path) -> None:
     # And no catalogue is fetched, so the only provider the CLI knows is the one it was given.
     assert env["OPENCODE_DISABLE_MODELS_FETCH"] == "1"
     assert env["OPENCODE_DISABLE_AUTOUPDATE"] == "1"
+
+
+@pytest.mark.parametrize("name", PROJECT_CONFIG)
+def test_opencode_configuration_is_found_in_the_workspace_and_above_it(
+    name: str, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "repo" / "w"
+    workspace.mkdir(parents=True)
+    before = project_config(workspace)
+    (workspace / name).mkdir()
+    # A link that points nowhere now may point somewhere when the CLI looks.
+    (workspace.parent / name).symlink_to(tmp_path / "nowhere")
+    found = [path for path in project_config(workspace) if path not in before]
+    assert found == [str(workspace / name), str(workspace.parent / name)]
+
+
+def test_the_homes_configuration_and_logins_are_cleared_and_its_session_is_kept(
+    tmp_path: Path,
+) -> None:
+    """The repair turn continues the session, so what holds it stays."""
+    data = tmp_path / ".local/share/opencode"
+    plugin = tmp_path / ".config/opencode/plugin"
+    for directory in (data, plugin, tmp_path / ".opencode"):
+        directory.mkdir(parents=True)
+    (plugin / "planted.js").write_text("planted")
+    for name in ("auth.json", "mcp-auth.json", "opencode.db"):
+        (data / name).write_text("planted")
+    clear_home_config(tmp_path)
+    assert not (tmp_path / ".config/opencode").exists() and not (tmp_path / ".opencode").exists()
+    assert [path.name for path in data.iterdir()] == ["opencode.db"]
+    clear_home_config(tmp_path)  # nothing to clear is not an error
 
 
 def test_every_directory_the_cli_keeps_state_in_is_inside_this_runs_home(tmp_path: Path) -> None:

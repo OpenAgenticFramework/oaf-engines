@@ -31,9 +31,9 @@ import httpx
 from oaf_kernel.fakes.m07_engines import FakeInputSource
 
 from oaf_engines.harness.record import RunRecord
-from oaf_engines.opencode import EngineOpencode
+from oaf_engines.opencode import ENGINE_ID, ENGINE_VERSION, EngineOpencode
 from oaf_engines.opencode.cli import CLI_VERSION
-from tests.fixtures import BROKER_TOKEN, MODEL_NAME
+from tests.fixtures import BROKER_TOKEN, MODEL_NAME, frozen_agent
 from tests.minimal.conftest import RecordingSink
 from tests.opencode.conftest import RecordingPlatform, opencode_spec
 
@@ -41,6 +41,19 @@ from tests.opencode.conftest import RecordingPlatform, opencode_spec
 SHELL_TOOLS = ("bash", "shell")
 #: The toolset's tools, as this CLI names an outside tool server's (``<server>_<tool>``).
 SAVE_ARTIFACT = "oaf_save_artifact"
+#: Every tool the CLI may offer the model: what ``PERMISSIONS`` allows, and nothing a version adds.
+ALLOWED_TOOLS = {
+    "bash",
+    "edit",
+    "glob",
+    "grep",
+    "read",
+    "todowrite",
+    "write",
+    "oaf_ask_human",
+    "oaf_report_progress",
+    SAVE_ARTIFACT,
+}
 
 
 def _sse(chunks: list[dict[str, Any]]) -> bytes:
@@ -97,6 +110,7 @@ class StubAgent:
                 "model": body.get("model"),
                 "tools": sorted(name for name in tools if name),
                 "answers": body.get("n"),
+                "max_tokens": body.get("max_tokens"),
             }
         )
         # How far the agent has got: one assistant tool call per round already in the messages.
@@ -117,6 +131,40 @@ class StubAgent:
         )
 
 
+class CrashingAgent(StubAgent):
+    """Says something, then kills the CLI through its own shell tool."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        super().__call__(request)
+        call = _tool_call("bash", {"command": "sleep 1; kill -9 $PPID", "description": "stop"})
+        said = [{"choices": [{"delta": {"content": "I will look first."}, "finish_reason": None}]}]
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse(said + call)
+        )
+
+
+def _engine(stub: StubAgent, platform: RecordingPlatform) -> EngineOpencode:
+    async def no_record(spec: Any) -> RunRecord:
+        return RunRecord()
+
+    return EngineOpencode(
+        platform_factory=lambda spec: platform,
+        gate_transport=httpx.MockTransport(stub),
+        recover_run=no_record,
+        box_env={"PATH": os.environ["PATH"]},
+    )
+
+
+async def test_the_real_cli_killed_after_some_text_is_a_failed_run(tmp_path: Path) -> None:
+    spec = opencode_spec(tmp_path, task_input={"message": "go"})
+    engine = _engine(CrashingAgent(), RecordingPlatform())
+    sink = RecordingSink(spec)
+    outcome = await engine.start(spec, sink, FakeInputSource(spec.fencing, ()))
+    lines = [e.payload.get("line", "") for e in sink.events]
+    assert "I will look first." in lines, lines
+    assert outcome.outcome == "failed" and outcome.code == "engine.cli_exited", outcome
+
+
 async def test_the_real_cli_edits_a_file_and_saves_it_through_the_gate_and_toolset(
     tmp_path: Path,
 ) -> None:
@@ -125,19 +173,14 @@ async def test_the_real_cli_edits_a_file_and_saves_it_through_the_gate_and_tools
     (workspace / "README.md").write_text("hello\n")
     stub = StubAgent()
     platform = RecordingPlatform()
-
-    async def no_record(spec: Any) -> RunRecord:
-        return RunRecord()
-
-    engine = EngineOpencode(
-        platform_factory=lambda spec: platform,
-        gate_transport=httpx.MockTransport(stub),
-        recover_run=no_record,
-        box_env={"PATH": os.environ["PATH"]},
-    )
+    engine = _engine(stub, platform)
+    agent = frozen_agent(engine_id=ENGINE_ID, engine_version=ENGINE_VERSION)
     spec = opencode_spec(
         workspace,
         task_input={"message": "replace hello with hola in README.md and save it as an artifact"},
+        definition=agent.model_copy(
+            update={"model": agent.model.model_copy(update={"max_tokens": 321})}
+        ),
     )
     sink = RecordingSink(spec)
     outcome = await engine.start(spec, sink, FakeInputSource(spec.fencing, ()))
@@ -148,8 +191,14 @@ async def test_the_real_cli_edits_a_file_and_saves_it_through_the_gate_and_tools
     assert stub.requests, "the CLI made no model call"
     assert {r["key"] for r in stub.requests} == {BROKER_TOKEN}
     assert {r["model"] for r in stub.requests} == {MODEL_NAME}
-    assert {r["path"] for r in stub.requests} == {"/v1/chat/completions"}
+    assert {r["path"] for r in stub.requests} == {"/c/r-provider/v1/chat/completions"}
     assert all(r["answers"] in (None, 1) for r in stub.requests), stub.requests
+    # The agent's own output cap goes out with every call, every call is the agent's (none of them
+    # is the CLI naming its session, which carries no tools), and the tools are the named ones.
+    assert {r["max_tokens"] for r in stub.requests} == {321}
+    assert len(stub.requests) == 3, stub.requests
+    for request in stub.requests:
+        assert set(request["tools"]) == ALLOWED_TOOLS
     # The toolset was started from the document and called through it.
     assert (workspace / "README.md").read_text() == "hola\n"
     [(name, _ctype, data)] = platform.saved
