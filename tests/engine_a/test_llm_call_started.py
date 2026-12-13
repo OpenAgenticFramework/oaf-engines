@@ -4,7 +4,7 @@
 """Engine A: ``run.llm_call.started`` before every model call the CLI makes (M07 section 2).
 
 The CLI makes its model calls itself, so the event comes from the step gate, which takes the step
-and sends it **before** the request leaves the box (``engine_a.gate``). A failed call, a retry and
+and sends it **before** the request leaves the box (``coding.gate``). A failed call, a retry and
 the structured repair turn are model calls too. A call the gate refuses (another model, no step
 left, not the CLI's token) is never sent and gets no event.
 """

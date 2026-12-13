@@ -20,7 +20,7 @@ from oaf_kernel.contracts.m07_engines import TERMINAL_EVENTS, EngineRunSpec
 from oaf_kernel.fakes.m07_engines import FakeInputSource
 from pydantic import SecretStr
 
-from oaf_engines.engine_a.toolset import BoxPlatform, ToolsetSocket
+from oaf_engines.coding.toolset import BoxPlatform, ToolsetSocket
 from oaf_engines.harness.record import RunRecord, read_effects, read_markers
 from tests.engine_a.conftest import (
     RecordingPlatform,
@@ -87,7 +87,7 @@ async def test_the_stdio_server_lists_and_calls_through_the_engines_socket(tmp_p
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
-        "oaf_engines.engine_a.toolset_server",
+        "oaf_engines.coding.toolset_server",
         "--socket",
         toolset.path,
         stdin=asyncio.subprocess.PIPE,
@@ -126,7 +126,7 @@ def test_an_engine_that_cannot_be_reached_is_a_tool_error_never_a_success(tmp_pa
         [
             sys.executable,
             "-m",
-            "oaf_engines.engine_a.toolset_server",
+            "oaf_engines.coding.toolset_server",
             "--socket",
             str(tmp_path / "none.sock"),
         ],
@@ -431,7 +431,7 @@ def test_a_call_whose_answer_was_lost_is_unknown_and_asked_again_under_its_own_i
     import socket
     import threading
 
-    from oaf_engines.engine_a.toolset_server import _Server
+    from oaf_engines.coding.toolset_server import _Server
 
     path = str(tmp_path / "e.sock")
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -475,7 +475,7 @@ def test_a_call_whose_answer_was_lost_is_unknown_and_asked_again_under_its_own_i
 async def test_the_engine_answers_a_call_id_it_has_seen_without_running_it_again(
     tmp_path: Path,
 ) -> None:
-    from oaf_engines.engine_a.toolset_server import ask_engine
+    from oaf_engines.coding.toolset_server import ask_engine
 
     runs: list[str] = []
 

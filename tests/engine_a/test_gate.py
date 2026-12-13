@@ -16,7 +16,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from oaf_engines.engine_a.gate import ModelGate, UsageReader, validated_target
+from oaf_engines.coding.gate import ModelGate, UsageReader, validated_target
 from oaf_engines.minimal.limits import StepBudget
 from tests.engine_a.fake_cli import SPEND_FIELD, mock_provider
 

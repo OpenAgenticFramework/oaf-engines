@@ -9,7 +9,9 @@ environment, workspace, task on stdin) and behaves as the real one does on the o
 * a **model call** is an HTTP request to ``ANTHROPIC_BASE_URL`` with ``ANTHROPIC_API_KEY`` as its
   ``x-api-key`` and ``ANTHROPIC_MODEL`` as its model, so it goes through the engine's real step gate
   to the gate's upstream (a mock provider route in these tests). An error answer ends the session
-  with an error result, as the real CLI does after its retries.
+  with an error result, as the real CLI does after its retries. ``call_path`` is the path it posts
+  to: the real CLI speaks the Anthropic protocol, and a run whose route names another one is served
+  by the gate on that protocol's path, so a test of one passes its path here.
 * a **tool call** goes to the platform toolset through the socket named in the tool-server file
   passed with ``--mcp-config``, with the same client function the stdio tool server uses.
 * its stdout is the CLI's ``stream-json``: an init line, assistant lines, tool result lines, and a
@@ -30,8 +32,12 @@ from typing import Any
 import httpx
 from oaf_kernel.errors import error_body
 
+from oaf_engines.coding.toolset_server import ask_engine
 from oaf_engines.engine_a.cli import CliInvocation, CliProcess
-from oaf_engines.engine_a.toolset_server import ask_engine
+
+#: Where the real CLI posts a model call: the Anthropic protocol's path, with the beta marker it
+#: sends. ``ANTHROPIC_CALL_PATH`` is the default for every fake start.
+ANTHROPIC_CALL_PATH = "/v1/messages?beta=true"
 
 #: The body field the mock provider route reads to answer an error instead of a message.
 FAIL_FIELD = "planted_fail"
@@ -112,7 +118,14 @@ def mock_provider(seen: list[dict[str, Any]] | None = None) -> httpx.MockTranspo
                 "role": "assistant",
                 "model": body.get("model"),
                 "content": [{"type": "text", "text": "ok"}],
-                "usage": {"input_tokens": 3, "output_tokens": 1},
+                # Both namings in one answer, so the same route serves a gate reading Anthropic's
+                # names and one reading the OpenAI protocol's (``coding.protocols``).
+                "usage": {
+                    "input_tokens": 3,
+                    "output_tokens": 1,
+                    "prompt_tokens": 3,
+                    "completion_tokens": 1,
+                },
             },
         )
 
@@ -127,8 +140,14 @@ def _socket_path(argv: Sequence[str]) -> str:
 
 
 class FakeProcess:
-    def __init__(self, invocation: CliInvocation, script: Sequence[Step]) -> None:
+    def __init__(
+        self,
+        invocation: CliInvocation,
+        script: Sequence[Step],
+        call_path: str = ANTHROPIC_CALL_PATH,
+    ) -> None:
         self.invocation = invocation
+        self.call_path = call_path
         self.script = tuple(script)
         self._lines: asyncio.Queue[str | None] = asyncio.Queue()
         self._code: int | None = None
@@ -259,7 +278,7 @@ class FakeProcess:
             body[SPEND_FIELD] = True
         async with httpx.AsyncClient(trust_env=False) as client:
             response = await client.post(
-                f"{env['ANTHROPIC_BASE_URL']}/v1/messages?beta=true",
+                f"{env['ANTHROPIC_BASE_URL']}{self.call_path}",
                 headers={"x-api-key": env["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"},
                 json=body,
             )
@@ -285,15 +304,21 @@ class FakeProcess:
 class FakeCli:
     """A ``CliLauncher``: each start plays ``script``, or ``repair`` when it resumes the session."""
 
-    def __init__(self, script: Sequence[Step], repair: Sequence[Step] = ()) -> None:
+    def __init__(
+        self,
+        script: Sequence[Step],
+        repair: Sequence[Step] = (),
+        call_path: str = ANTHROPIC_CALL_PATH,
+    ) -> None:
         self.script = tuple(script)
         self.repair = tuple(repair)
+        self.call_path = call_path
         self.invocations: list[CliInvocation] = []
         self.processes: list[FakeProcess] = []
 
     async def __call__(self, invocation: CliInvocation) -> CliProcess:
         self.invocations.append(invocation)
         script = self.repair if "--resume" in invocation.argv else self.script
-        process = FakeProcess(invocation, script)
+        process = FakeProcess(invocation, script, self.call_path)
         self.processes.append(process)
         return process
