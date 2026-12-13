@@ -229,6 +229,28 @@ async def test_save_artifact_stores_through_the_runs_own_client(
     assert uploaded == ("PUT", f"{API_BASE_URL}/v1/files/fil_{'1' * 32}/content?s=x", b"a,b\n1,2\n")
 
 
+async def test_the_memory_tools_use_the_runs_own_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """oaf-engines#43: ``memory.read`` and ``memory.save`` run in this process through the
+    ``memory`` store; built with none, every call was ``platform.unavailable``."""
+    seen: list[tuple[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, str(request.url)))
+        return httpx.Response(200, json={"key": "page", "saved_at": "2026-12-12T09:00:00Z"})
+
+    monkeypatch.setattr(
+        ledger, "new_http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    )
+    store = box_runner(_spec_with_routes(pin("tool.fetch")))._memory
+    assert store is not None
+    await store.read_memory("page")
+    await store.save_memory("page", "text")
+    assert seen == [
+        ("GET", f"{API_BASE_URL}/v1/memory?key=page"),
+        ("PUT", f"{API_BASE_URL}/v1/memory"),
+    ]
+
+
 def test_save_artifact_reads_a_path_from_the_checkout_when_there_is_one() -> None:
     """``path`` is relative to the run's checkout, the directory ``files.write`` writes. Not the
     library's default (``/w/repo``), so the test cannot pass on the default."""
