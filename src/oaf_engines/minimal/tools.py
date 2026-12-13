@@ -435,8 +435,10 @@ def box_runner(
     # ``files.save_artifact`` runs in this process and uploads through ``artifacts``: the run's own
     # client, M18 under the run's credential (OpenAgenticFramework#740; without it every call was
     # ``platform.unavailable``). A ``path`` is read from the run's checkout, where ``files.write``
-    # writes; a run with no checkout stores ``content`` (``files.save_artifact@2``).
+    # writes; a run with no checkout stores ``content`` (``files.save_artifact@2``). The memory
+    # tools read and write through the same client (``memory``, oaf-engines#43).
     workspace = spec.checkout.path if spec.checkout is not None else CHECKOUT_PATH
+    client = _client_for(spec)
     return BoxToolRunner(
         builtins=builtins,
         routes=routes,
@@ -445,7 +447,8 @@ def box_runner(
         broker_access=access,
         mcp_tools=tuple(mcp_tools),
         openapi_tools=tuple(openapi_tools),
-        artifacts=_client_for(spec),
+        artifacts=client,
+        memory=client,
         workspace=workspace,
     )
 
