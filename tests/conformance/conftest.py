@@ -91,9 +91,27 @@ ENGINE_A_DEFERRED: dict[str, Deferred] = {
 
 ENGINE_A_DEFERRED_COUNT = 10
 
+#: The opencode engine's (oaf-engines#21) deselected names: **the same ten**, and the same
+#: reasons. They are properties of a coding-CLI run — one non-interactive session per run, pinned
+#: to one model — and not of either CLI, so a difference between the two maps would be a difference
+#: between the engines, which ``test_the_two_coding_engines_defer_the_same_names_for_the_same``
+#: ``_reasons`` refuses silently.
+OPENCODE_DEFERRED: dict[str, Deferred] = {
+    name: Deferred(
+        owner=deferred.owner.replace("engine A", "the opencode engine").replace(
+            "oaf-engines#3", "oaf-engines#21"
+        ),
+        reason=deferred.reason.replace("engine A", "this engine"),
+    )
+    for name, deferred in ENGINE_A_DEFERRED.items()
+}
+
+OPENCODE_DEFERRED_COUNT = 10
+
 _DEFERRED_BY_CLASS = {
     "TestM07EngineOnMinimal": PHASE_3_DEFERRED,
     "TestM07EngineOnEngineA": ENGINE_A_DEFERRED,
+    "TestM07EngineOnOpencode": OPENCODE_DEFERRED,
 }
 
 

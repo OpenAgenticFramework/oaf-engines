@@ -17,8 +17,8 @@ flowchart LR
 
 ## Status
 
-This repository implements the engine harness, the minimal engine and Engine A. The platform
-release manifest pins both engine images by digest.
+This repository implements the engine harness, the minimal engine, Engine A and the opencode
+engine. The platform release manifest pins every engine image by digest.
 
 **Testing the platform?** You do not build this repository. Install the whole platform from a
 release with the [install guide](https://openagenticframework.github.io/OpenAgenticFramework/operations/install.html), and report problems on the
@@ -38,7 +38,13 @@ DOCKER_BUILDKIT=1 docker build -f images/minimal/Dockerfile -t oaf-engines-minim
 docker run --rm --read-only oaf-engines-minimal --self-test   # prints: ok
 DOCKER_BUILDKIT=1 docker build -f images/engine-a/Dockerfile -t oaf-engines-engine-a .
 docker run --rm --read-only oaf-engines-engine-a --self-test  # also checks the CLI and that no login state is in the image
+DOCKER_BUILDKIT=1 docker build -f images/engine-opencode/Dockerfile -t oaf-engines-opencode .
+docker run --rm --read-only oaf-engines-opencode --self-test  # the same checks, for opencode
 ```
+
+`oaf-engines-minimal` and `oaf-engines-opencode` are **public**: they can be pulled with no
+credential. `oaf-engines-engine-a` is not — its CLI's redistribution terms are not reviewed. The
+opencode image ships `/opt/oaf/THIRD_PARTY_NOTICES.md` for the MIT and LGPL-2 components in it.
 
 An engine does not run on its own: it runs in a box the orchestrator starts. Run the whole platform with `docker compose up` from the [glue repository](https://github.com/OpenAgenticFramework/OpenAgenticFramework); see [Getting started](https://openagenticframework.github.io/OpenAgenticFramework/getting-started.html).
 

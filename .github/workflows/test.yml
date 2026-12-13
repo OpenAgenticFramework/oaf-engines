@@ -156,10 +156,10 @@ jobs:
         run: uv run ruff format --check .
       - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
         run: uv run mypy src
-      # The conformance suites skip exactly two names (``real_only``, once per engine) and
-      # deselect exactly twenty-two (eleven per engine; see tests/conformance/conftest.py). Both
-      # numbers are in the line pytest prints, so a change to either shows up in this log rather
-      # than quietly.
+      # The conformance suites skip exactly three names (``real_only``, once per engine: the
+      # minimal engine, engine A and opencode) and deselect exactly twenty (ten per coding engine;
+      # see tests/conformance/conftest.py). Both numbers are in the line pytest prints, so a change
+      # to either shows up in this log rather than quietly.
       - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
         run: uv run pytest -q
 
@@ -268,5 +268,29 @@ jobs:
           docker run --rm --pid "container:$cid" --user 10001 --cap-drop ALL \
             --security-opt no-new-privileges:true --network none --entrypoint ls "$image" /proc/1/root/run/oaf \
             >/dev/null || { echo "a capture container could not read /proc/1/root"; exit 1; }
+      # The opencode image (oaf-engines#21): built here, never pushed from here. The build itself
+      # is a check -- it fails if the installed CLI reports a version other than the pin -- and the
+      # self-test then checks the CLI is there and that the image carries no login state. The
+      # notice the image's MIT and LGPL-2 components require must be IN the image, because a
+      # published image is what a recipient receives.
+      - name: build the opencode engine
+        run: |
+          DOCKER_BUILDKIT=1 docker build \
+            -f images/engine-opencode/Dockerfile -t oaf-engines-opencode:ci .
+      - name: the opencode image checks itself, unprivileged, on a read-only root
+        run: |
+          out=$(docker run --rm --read-only oaf-engines-opencode:ci --self-test)
+          test "$out" = "ok" || { echo "--self-test said: $out"; exit 1; }
+          id=$(docker run --rm --read-only --entrypoint id oaf-engines-opencode:ci -u)
+          test "$id" = "10001" || { echo "the box ran as uid $id"; exit 1; }
+      - name: it carries the third-party notice its licences require
+        run: |
+          out=$(docker run --rm --read-only --entrypoint head oaf-engines-opencode:ci \
+            -n 1 /opt/oaf/THIRD_PARTY_NOTICES.md)
+          case "$out" in
+            *"Third-party notices"*) echo "the notice is in the image" ;;
+            *) echo "the notice is not in the image: $out"; exit 1 ;;
+          esac
+
       - if: always()
-        run: docker image rm -f oaf-engines-minimal:ci oaf-engines-ingestion:ci oaf-engines-engine-a:ci || true
+        run: docker image rm -f oaf-engines-minimal:ci oaf-engines-ingestion:ci oaf-engines-engine-a:ci oaf-engines-opencode:ci || true

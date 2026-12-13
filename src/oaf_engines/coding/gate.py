@@ -36,6 +36,12 @@ What the gate adds is the harness's step rule, the same as the minimal engine's:
 * **No silent model switch** (ADR 0001 rule 6, design 6.4). A call naming any model but the pinned
   one is refused locally and never forwarded. The adapter sets every model setting the CLI has to
   the pinned model, so a refusal here means the CLI tried to pick another one by itself.
+* **One answer per step.** A step is one model call, so a call that asks the provider for several
+  answers at once — ``n`` above 1 on the OpenAI chat protocol — is refused locally and never
+  forwarded: it would generate (and bill) five answers against one step, and ``max_steps`` would
+  stop counting what it is there to count. Where a protocol keeps that number, or whether it has
+  one at all, is its ``GateProtocol``'s (``coding.protocols``); a call asking for exactly one, or
+  naming no number, is forwarded as any other.
 
 * **The broker's max-spend refusal ends the run at its limit** (oaf-runner#73). The broker answers
   a call over the run's ``max_spend`` ``403`` with the kernel error body
@@ -288,6 +294,9 @@ class ModelGate:
         self.spend_hit = False
         #: Models the CLI named that are not the pinned one (refused, never forwarded).
         self.refused_models: list[str] = []
+        #: Answer counts the CLI asked one call for that were not exactly one (refused, never
+        #: forwarded), as the body gave them.
+        self.refused_answers: list[Any] = []
         self.url = ""
 
     @property
@@ -304,6 +313,18 @@ class ModelGate:
         """Whether a call may name this model: **no silent model switch** (ADR 0001 rule 6). The
         one place that rule is enforced, as ``_step_allowed`` is for the step budget."""
         return bool(named == self._model)
+
+    def _answers_allowed(self, asked: Any) -> bool:
+        """Whether a call may ask for this many answers: **one answer per step**. The one place
+        that rule is enforced, as ``_step_allowed`` is for the step budget.
+
+        ``None`` is a call that asked for no number, which every provider answers once. Anything
+        else must be the integer 1: a larger count is several answers for one step, and a count
+        that is not a count (a string, a float, a boolean, a zero) is a call whose number of
+        answers this gate cannot know, which is the same thing as not being able to count it."""
+        if asked is None:
+            return True
+        return isinstance(asked, int) and not isinstance(asked, bool) and asked == 1
 
     def _carries_cli_token(self, headers: list[tuple[str, str]]) -> bool:
         """Whether the request carries this box's CLI token, as its key or a bearer token."""
@@ -386,6 +407,17 @@ class ModelGate:
                 400,
                 "invalid_request_error",
                 "this run is pinned to one model and the call named another",
+            )
+            return
+        asked = self._protocol.answers_asked(parsed)
+        if is_call and not self._answers_allowed(asked):
+            self.refused_answers.append(asked)
+            await _answer_error(
+                writer,
+                400,
+                "invalid_request_error",
+                "a model call takes one step and may ask for one answer; this one asked for "
+                "another number",
             )
             return
         if is_call and self.spend_hit:

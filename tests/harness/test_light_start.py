@@ -31,6 +31,7 @@ HEAVY = (
     "httpx",
     "fastapi",
     "oaf_engines.engine_a",
+    "oaf_engines.opencode",
     "oaf_engines.minimal",
     "oaf_engines.harness.main",
 )
@@ -62,32 +63,42 @@ def test_the_probe_sees_the_heavy_tree_where_it_is_imported() -> None:
     assert {"oaf_kernel.contracts.m07_engines", "pydantic", "oaf_engines.minimal"} <= loaded
 
 
-def test_the_worker_imports_engine_a_only_for_a_run_that_pins_it() -> None:
+def test_the_worker_imports_a_coding_engine_only_for_a_run_that_pins_one() -> None:
+    """Each coding engine costs its own import, so neither is imported for a minimal run — and a
+    second coding engine must not change that. The control lists the engines, which imports both."""
+    coding = ("oaf_engines.engine_a", "oaf_engines.opencode")
     loaded = _imported_after("import oaf_engines.harness.main")
-    assert "oaf_engines.engine_a" not in loaded
+    assert not loaded & set(coding)
     picked = _imported_after(
         "from oaf_engines.harness.main import ENGINES\n"
         "from oaf_engines.minimal.engine import ENGINE_ID\n"
         "assert ENGINES.get(ENGINE_ID) is not None"
     )
-    assert "oaf_engines.engine_a" not in picked
+    assert not picked & set(coding)
     control = _imported_after(
-        "from oaf_engines.harness.main import ENGINES\nassert len(list(ENGINES)) == 2"
+        "from oaf_engines.harness.main import ENGINES\nassert len(list(ENGINES)) == 3"
     )
-    assert "oaf_engines.engine_a" in control
+    assert set(coding) <= control
 
 
-def test_engines_still_answers_both_ids() -> None:
+def test_engines_answers_every_id_this_release_has() -> None:
     from oaf_engines.engine_a import ENGINE_ID as ENGINE_A_ID
     from oaf_engines.engine_a import EngineA
     from oaf_engines.minimal import MinimalEngine
     from oaf_engines.minimal.engine import ENGINE_ID
+    from oaf_engines.opencode import ENGINE_ID as OPENCODE_ID
+    from oaf_engines.opencode import EngineOpencode
 
     engines = harness_main.ENGINES
     assert engines.get(ENGINE_ID) is MinimalEngine
     assert engines.get(ENGINE_A_ID) is EngineA
+    assert engines.get(OPENCODE_ID) is EngineOpencode
     assert engines.get("no-such-engine") is None
-    assert dict(engines) == {ENGINE_ID: MinimalEngine, ENGINE_A_ID: EngineA}
+    assert dict(engines) == {
+        ENGINE_ID: MinimalEngine,
+        ENGINE_A_ID: EngineA,
+        OPENCODE_ID: EngineOpencode,
+    }
 
 
 def test_the_harness_package_still_exports_its_names() -> None:

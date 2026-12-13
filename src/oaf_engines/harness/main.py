@@ -88,11 +88,13 @@ TOKEN_EXPIRED_MESSAGE = "oaf-box: run token expired"
 
 
 class _Engines(Mapping[str, type[MinimalEngine]]):
-    """Which engine class answers which descriptor id, with engine A imported only when asked for.
+    """Which engine class answers which descriptor id, with the coding engines imported only when
+    asked for.
 
-    Engine A pulls in its CLI driver, its gate and its toolset server, none of which a run of the
-    minimal engine uses, and every box paid for that import before it could start. So a lookup of
-    the minimal engine answers without it; any other lookup, or listing the engines, imports it.
+    A coding engine pulls in its CLI driver, the shared gate and the toolset server, none of which
+    a run of the minimal engine uses, and every box paid for that import before it could start. So
+    a lookup of the minimal engine answers without them; any other lookup, or listing the engines,
+    imports them.
     """
 
     def __init__(self) -> None:
@@ -102,8 +104,14 @@ class _Engines(Mapping[str, type[MinimalEngine]]):
         if self._all is None:
             from oaf_engines.engine_a import ENGINE_ID as ENGINE_A_ID
             from oaf_engines.engine_a import EngineA
+            from oaf_engines.opencode import ENGINE_ID as OPENCODE_ID
+            from oaf_engines.opencode import EngineOpencode
 
-            self._all = {ENGINE_ID: MinimalEngine, ENGINE_A_ID: EngineA}
+            self._all = {
+                ENGINE_ID: MinimalEngine,
+                ENGINE_A_ID: EngineA,
+                OPENCODE_ID: EngineOpencode,
+            }
         return self._all
 
     def __getitem__(self, engine_id: str) -> type[MinimalEngine]:
@@ -121,9 +129,10 @@ class _Engines(Mapping[str, type[MinimalEngine]]):
 #: Which engine class answers which descriptor id.
 ENGINES: Mapping[str, type[MinimalEngine]] = _Engines()
 
-#: Set by ``images/engine-a``: the image is engine A's, so ``--self-test`` also checks the CLI.
+#: Set by a coding engine's image: which image this is, so ``--self-test`` also checks its CLI.
 IMAGE_ENV = "OAF_ENGINE_IMAGE"
 ENGINE_A_IMAGE = "engine-a"
+OPENCODE_IMAGE = "engine-opencode"
 
 
 def _say(message: str) -> None:
@@ -147,10 +156,10 @@ def self_test() -> int:
     if not descriptors:
         _say("the descriptor file names no engine")
         return EXIT_SOFTWARE
-    from oaf_engines.engine_a import EngineA
-    from oaf_engines.engine_a.adapter import ENGINE_ID as ENGINE_A_ID
-    from oaf_engines.engine_a.adapter import ENGINE_VERSION as ENGINE_A_VERSION
-    from oaf_engines.engine_a.cli import CLI_COMMAND, login_state
+    from oaf_engines.engine_a import adapter as engine_a_adapter
+    from oaf_engines.engine_a import cli as engine_a_cli
+    from oaf_engines.opencode import adapter as opencode_adapter
+    from oaf_engines.opencode import cli as opencode_cli
 
     minimal = get_engine(descriptors, ENGINE_ID, __version__)
     built = MinimalEngine(descriptor=minimal).descriptor
@@ -167,16 +176,39 @@ def self_test() -> int:
         # has a repository, far from here.
         _say("the engine may use a git checkout and this image has no git")
         return EXIT_SOFTWARE
-    engine_a = get_engine(descriptors, ENGINE_A_ID, ENGINE_A_VERSION)
-    shipped_a = EngineA.default_descriptor(version=engine_a.version)
-    if engine_a.model_dump(exclude={"image_digest"}) != shipped_a.model_dump(
-        exclude={"image_digest"}
-    ):
-        _say("the shipped engine A descriptor and the engine's own disagree")
-        return EXIT_SOFTWARE
-    if os.environ.get(IMAGE_ENV) == ENGINE_A_IMAGE:
-        if shutil.which(CLI_COMMAND) is None:
-            _say("this is engine A's image and it has no coding CLI")
+    # Every coding engine: its shipped descriptor must agree with its own, whichever image this is,
+    # and the image of *this* CLI must carry that CLI and no login for it.
+    image = os.environ.get(IMAGE_ENV)
+    coding = (
+        (
+            ENGINE_A_IMAGE,
+            engine_a_adapter.ENGINE_ID,
+            engine_a_adapter.ENGINE_VERSION,
+            engine_a_adapter.EngineA,
+            engine_a_cli.CLI_COMMAND,
+            engine_a_cli.login_state,
+        ),
+        (
+            OPENCODE_IMAGE,
+            opencode_adapter.ENGINE_ID,
+            opencode_adapter.ENGINE_VERSION,
+            opencode_adapter.EngineOpencode,
+            opencode_cli.CLI_COMMAND,
+            opencode_cli.login_state,
+        ),
+    )
+    for image_name, engine_id, engine_version, engine_class, command, login_state in coding:
+        shipped_coding = get_engine(descriptors, engine_id, engine_version)
+        built_coding = engine_class.default_descriptor(version=shipped_coding.version)
+        if shipped_coding.model_dump(exclude={"image_digest"}) != built_coding.model_dump(
+            exclude={"image_digest"}
+        ):
+            _say(f"the shipped {engine_id} descriptor and the engine's own disagree")
+            return EXIT_SOFTWARE
+        if image != image_name:
+            continue
+        if shutil.which(command) is None:
+            _say(f"this is {engine_id}'s image and it has no {command}")
             return EXIT_SOFTWARE
         found = login_state()
         if found:

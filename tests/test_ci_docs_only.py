@@ -99,7 +99,7 @@ ALL_JOBS = {"test.yml": {"changes", "test", "image"}}
 #: there is nothing there for a pull-request gate to save.
 UNGATED = {
     "ci.yml": {"validate"},
-    "images.yml": {"minimal", "ingestion", "engine-a", "descriptor"},
+    "images.yml": {"minimal", "ingestion", "engine-a", "engine-opencode", "descriptor"},
 }
 
 
@@ -287,12 +287,12 @@ def test_plain_documentation_is_light() -> None:
         assert cdo.classify(path)[0], path
 
 
-def test_the_readme_is_heavy_because_both_engine_images_copy_it() -> None:
-    """images/minimal/Dockerfile and images/engine-a/Dockerfile both carry
-    ``COPY pyproject.toml uv.lock README.md ./``, so the top-level README is a declared build input
-    of both engine images. An engine image cannot be swapped in place on a running install, so a
-    change to it must run the image job. Asserted against the Dockerfiles, not against the list, so
-    the entry stops being required the moment the Dockerfiles stop copying it."""
+def test_the_readme_is_heavy_because_every_engine_image_copies_it() -> None:
+    """Every image's Dockerfile carries ``COPY pyproject.toml uv.lock README.md ./``, so the
+    top-level README is a declared build input of all of them. An engine image cannot be swapped in
+    place on a running install, so a change to it must run the image job. Asserted against the
+    Dockerfiles, not against a list, so the entry stops being required the moment the Dockerfiles
+    stop copying it — and a third image is covered by having been built the same way."""
     assert cdo.HEAVY_DOCS == ("README.md",)
     assert not cdo.classify("README.md")[0]
     found = sorted((ROOT / "images").glob("*/Dockerfile"))
@@ -303,7 +303,7 @@ def test_the_readme_is_heavy_because_both_engine_images_copy_it() -> None:
         for path in found
         if re.search(r"^COPY\b.*\bREADME\.md\b", path.read_text(), re.M)
     )
-    assert copied == ["engine-a", "minimal"], copied
+    assert copied == ["engine-a", "engine-opencode", "minimal"], copied
 
 
 def test_markdown_where_it_may_be_a_fixture_a_template_or_part_of_an_image_is_heavy() -> None:

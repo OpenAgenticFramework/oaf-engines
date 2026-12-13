@@ -20,8 +20,9 @@ box — and their box images:
 | The minimal engine (`minimal`) | 3 | The platform's own loop over any configured provider through the four kernel adapters; memory, knowledge, child agents, fallback, long-lived input. **The meta assistant runs on it** (design 6.7) |
 | Coding-CLI base (`coding`) | 3 | The CLI-agnostic half of a coding-agent engine: the step gate (and the provider protocols it serves), the platform toolset and its stdio tool server, the adapter, and what a CLI's output stream becomes. A per-CLI engine is this plus a `CodingCli` |
 | Engine A (`engine_a.<cli>`) | 3 | The per-CLI half for the first coding-agent CLI named in design 6.6, pointed at the broker: its invocation and settings, its stream mapping, and the engine's slug, version and descriptor; phase 6 adds git workspaces, platform-run verification and a safe push |
+| The opencode engine (`engine_a.opencode`) | 3 | The per-CLI half for **opencode**, the first open coding CLI (oaf-engines#21): its one configuration document (`OPENCODE_CONFIG_CONTENT`), its arguments, its stream mapping, and the engine's slug, version and descriptor. MIT-licensed, so its image is public |
 | Engine descriptors | 3 | A static, versioned data file shipped with each release: id, version, image digest, optional events, `can_resume`, supported settings and provider protocols, workspace and git needs |
-| Images | 3 | `images/minimal` and `images/engine-a`, pushed by digest; the digest is written into the descriptor |
+| Images | 3 | `images/minimal`, `images/engine-a` and `images/engine-opencode`, pushed by digest; each digest is written into its descriptor entry |
 | The assistant on the minimal engine, with its workflow tools | 4 | an `assistant_conversation` run offers the signed `oaf/assistant` package's tools (oaf-box) and keeps its memory in the conversation; the three sample descriptions and the exit test (open question 1, ruled) |
 
 The **engine interface itself**, the descriptor schema, `FakeEngine` and the conformance suite live in
@@ -168,7 +169,7 @@ waits: P3-6a measured `can_resume` false for `engine_a.claude_code@0.1.0` (M09 *
 | Engine events (as M09 run events) | required: `run.engine.started`, `run.log.appended`, `run.output.produced`, `run.engine.finished`, `run.engine.failed`, `run.input.marked_untrusted` (when it happens), `run.limit.reached` (when it happens), `run.input.accepted` (long-lived); always allowed, sent before every model call and required of a resumable engine: `run.llm_call.started` (oaf-kernel#178); optional, declared: `run.llm_call.completed`, `run.tool_call.started` / `.completed`, `run.progress.reported` | [M07 *Engine events*](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M07-engines.md#engine-events-written-through-m09-as-run-events-m09-owns-storage-names-and-delivery-adr-0015); payloads in [M09 section 4](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M09-orchestrator.md#4-events) |
 | Error codes in `run.engine.failed` | `engine.not_found`, `engine.setting_unsupported`, `engine.provider_unsupported`, `engine.cannot_resume`, `engine.gave_up`, `engine.limit_max_steps`, `engine.limit_max_spend`, `engine.llm_error`, `engine.output_invalid`, `engine.cli_exited`, `engine.child_failed`; phase 6 adds `git.checkout_failed`, `git.rebase_conflict`, `git.push_failed` | [M07 section 5](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M07-engines.md#5-errors); phase 6 plan (Tasks 0, 1g) |
 | Engine descriptors | per engine and version: id, version, image digest, `optional_events`, `can_resume`, supported settings, provider protocols, workspace / git needs | [M07 section 1](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M07-engines.md#1-owns) |
-| Images | `images/minimal` (minimal engine + `oaf-box` library and built-ins), `images/engine-a` (the CLI at a pinned version; private registry only, decision D4) | M07 section 1 |
+| Images | `images/minimal` (minimal engine + `oaf-box` library and built-ins), `images/engine-a` (the CLI at a pinned version; private registry only, decision D4), `images/engine-opencode` (opencode at a pinned version; **public**, with its MIT and LGPL-2 third-party notice in the image) | M07 section 1 |
 | Engine A phase 6 functions | `prepare_checkout`, `run_verification`, `push_with_retry`, `read_output_file` | phase 6 plan Task 1g; M07 amendment (`GitWorkspace`, `VerifySpec`, `output_file`) |
 | The assistant's run (`assistant_conversation`) | its tools: the pins of the signed `oaf/assistant` package only, built with oaf-box's `assistant_tool_runner` (mount verified, installed code checked byte for byte; any failure is `engine.setting_unsupported` before a model call); the executor's one line per public call forwarded through the sink, no second pair from the engine; memory through `listAssistantTurns` / `appendAssistantTurns` | [M15 *Platform-provided tools*](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M15-meta-assistant.md#platform-provided-tools); oaf-engines#5 |
 
@@ -214,10 +215,14 @@ waits: P3-6a measured `can_resume` false for `engine_a.claude_code@0.1.0` (M09 *
    call's routes until the call ends. That is never the broker token and never another route. A setting
    planted in the checkout's own git config can send git elsewhere, but only with the lease token. A
    separate UID for the shell (option C on the issue) is the boundary that would close this.
-2. **Only API credentials** for engine A: a provider API key or Bedrock, through the broker. **Never a
-   personal subscription login**: the image carries no login state and the adapter clears any
-   (`test_engine_a_refuses_subscription_login_settings`). Vertex is refused in phase 3
-   (`engine.provider_unsupported`; phase 3 Gaps 6).
+2. **Only API credentials** for a coding engine: a provider API key or Bedrock, through the broker.
+   **Never a personal subscription login**: the image carries no login state and the adapter clears any
+   (`test_engine_a_refuses_subscription_login_settings`;
+   `tests/opencode/test_adapter.py::test_no_login_and_no_other_configuration_reaches_the_cli`). Vertex is
+   refused in phase 3 (`engine.provider_unsupported`; phase 3 Gaps 6). For opencode the whole
+   configuration is one document the engine builds (`OPENCODE_CONFIG_CONTENT`), the CLI is told to read no
+   project configuration, and its model catalogue is not fetched, so the only provider it has is the step
+   gate and the only key is this box's own token.
 3. **Git credentials never enter the box** (phase 6 Gaps G1): the token is minted and injected by the broker
    on the `github_git` / `github_api` routes. No token in the workspace git config or environment.
 4. **Never force-push** (phase 6 Gaps G5): the CLI's own push is denied; the adapter pushes without force
@@ -279,10 +284,14 @@ waits: P3-6a measured `can_resume` false for `engine_a.claude_code@0.1.0` (M09 *
    transcript it does continue, but it accepts a truncated, partly unreadable or edited transcript
    without complaint, so a resumable engine A needs the transcript in the snapshot and a digest the
    engine holds outside the box (a new engine version).
-   P3-6 fixed the slug as `engine_a.claude_code` (`engine_a.claude_code@0.1.0`). The CLI's model calls
+   P3-6 fixed the slug as `engine_a.claude_code` (`engine_a.claude_code@0.1.0`), and oaf-engines#21 added
+   `engine_a.opencode@0.1.0` beside it with the same answers, measured the same way through the shared
+   half (`tests/conformance/test_opencode_conformance.py`); no existing engine id changed meaning and
+   `minimal` is still the default engine. A CLI's model calls
    go through the engine's in-box step gate (base URL), which forwards them unchanged to the provider
-   broker route, sends `run.llm_call.started` before each, refuses any past `max_steps` and any model but the
-   pinned one; `start` reads the run's record, so a box started again after a lost one keeps the budget
+   broker route, sends `run.llm_call.started` before each, refuses any past `max_steps`, any model but the
+   pinned one, and any call asking for more than one answer (`n` above 1 on `openai_chat`: it would be
+   several answers for one step); `start` reads the run's record, so a box started again after a lost one keeps the budget
    and never repeats a write or a toolset effect.
 3. **Descriptor file path and how the kernel reads it.** Settled for the slice. Ruling S0-7: a reader
    is given the path in **`OAF_ENGINES_DESCRIPTOR`**, set by the compose generator, and the

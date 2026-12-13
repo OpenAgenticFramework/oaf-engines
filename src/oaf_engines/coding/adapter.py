@@ -465,6 +465,16 @@ class CodingCliEngine(MinimalEngine):
                 "engine.llm_error",
                 "the coding agent asked for a model other than the pinned one; it was refused",
             )
+        if gate.refused_answers:
+            # As for a model switch: the gate refused the call and the CLI was told, and a CLI that
+            # asks one call for several answers will ask again, so the run ends here rather than
+            # looping on a refusal the step budget cannot count.
+            return await self._fail(
+                sink,
+                "engine.llm_error",
+                "the coding agent asked one model call for a number of answers other than one; "
+                "it was refused",
+            )
         if run.result is None:
             if run.stderr_tail.strip():
                 await self._log(sink, "coding agent stderr: " + run.stderr_tail.strip()[-2000:])
@@ -536,10 +546,12 @@ class CodingCliEngine(MinimalEngine):
             if self._process is not None:
                 await self._process.kill()
             return
-        state = init.tool_servers.get(SERVER_NAME, "missing")
-        await self._log(
-            sink, f"the coding agent started: model {init.model}, platform toolset {state}"
-        )
+        # Both fields are what the CLI *said*, and a CLI whose stream names neither must not read
+        # as one that named something wrong: "missing" is the CLI reporting tool servers without
+        # this one, and an empty report is a CLI that reports none at all.
+        model = init.model if init.model is not None else "unreported"
+        state = init.tool_servers.get(SERVER_NAME, "missing" if init.tool_servers else "unreported")
+        await self._log(sink, f"the coding agent started: model {model}, platform toolset {state}")
 
     # --- the toolset ----------------------------------------------------------------------------
 

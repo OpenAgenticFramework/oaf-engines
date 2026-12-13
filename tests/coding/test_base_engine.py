@@ -108,29 +108,64 @@ async def test_a_protocol_the_gate_cannot_serve_is_refused_before_the_cli_starts
 
 
 def test_the_base_half_names_no_cli() -> None:
-    """The seam, as source: nothing under ``oaf_engines.coding`` names the vendor's CLI, its
+    """The seam, as source: nothing under ``oaf_engines.coding`` names **either** CLI, its
     settings or its output format, and nothing there imports a per-CLI module. (A *protocol* name
     such as ``anthropic_messages`` is M04's vocabulary for a provider API, not a CLI, and is
     allowed — ``coding.protocols`` is where it belongs.)"""
     assert len(BASE_SOURCES) >= 7, BASE_SOURCES
-    forbidden = ("claude", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "stream-json", "--bare")
+    forbidden = (
+        "claude",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "stream-json",
+        "--bare",
+        "opencode",
+        "--format json",
+    )
     for source in BASE_SOURCES:
         text = source.read_text("utf-8")
         for token in forbidden:
             assert token.lower() not in text.lower(), f"{source}: {token}"
-        assert "oaf_engines.engine_a" not in text, f"{source} imports a per-CLI module"
+        for per_cli in ("oaf_engines.engine_a", "oaf_engines.opencode"):
+            assert per_cli not in text, f"{source} imports a per-CLI module"
 
 
-def test_the_per_cli_half_is_two_modules_and_a_class() -> None:
-    """What a second coding CLI has to write: an invocation module, a stream mapper, and a
-    subclass naming its slug and descriptor. The base is reached from them, never the other way
-    round."""
+@pytest.mark.parametrize(
+    ("package", "engine", "cli"),
+    [
+        ("engine_a", "EngineA", "ClaudeCodeCli"),
+        ("opencode", "EngineOpencode", "OpencodeCli"),
+    ],
+)
+def test_each_per_cli_half_is_two_modules_and_a_class(package: str, engine: str, cli: str) -> None:
+    """What a coding CLI has to write, and all it may write: an invocation module, a stream mapper,
+    and a subclass naming its slug and descriptor. The base is reached from them, never the other
+    way round. The second engine is the measurement of that claim: it copied no gate, no toolset
+    and no adapter, which is visible here as it having the same three files and nothing else."""
+    import importlib
+
     from oaf_engines.coding.adapter import CodingCliEngine
     from oaf_engines.coding.cli import CodingCli
-    from oaf_engines.engine_a.adapter import EngineA
-    from oaf_engines.engine_a.cli import ClaudeCodeCli
 
-    assert issubclass(EngineA, CodingCliEngine)
-    assert isinstance(ClaudeCodeCli(), CodingCli)
-    per_cli = sorted(p.name for p in (_SRC / "engine_a").glob("*.py"))
-    assert per_cli == ["__init__.py", "adapter.py", "cli.py", "stream_map.py"]
+    adapter = importlib.import_module(f"oaf_engines.{package}.adapter")
+    per_cli_module = importlib.import_module(f"oaf_engines.{package}.cli")
+    assert issubclass(getattr(adapter, engine), CodingCliEngine)
+    assert isinstance(getattr(per_cli_module, cli)(), CodingCli)
+    files = sorted(p.name for p in (_SRC / package).glob("*.py"))
+    assert files == ["__init__.py", "adapter.py", "cli.py", "stream_map.py"]
+
+
+def test_the_two_engines_are_different_ids_on_different_protocols() -> None:
+    """oaf-engines#21: the open coding engine is a **new** engine id with its own descriptor entry,
+    and no existing id changed meaning. The two also differ in the protocol their runs may use,
+    which is the thing the gate's rules are read from."""
+    from oaf_engines.engine_a.adapter import ENGINE_ID as CLAUDE_CODE_ID
+    from oaf_engines.engine_a.adapter import SUPPORTED_PROTOCOLS as CLAUDE_CODE_PROTOCOLS
+    from oaf_engines.opencode.adapter import ENGINE_ID as OPENCODE_ID
+    from oaf_engines.opencode.adapter import SUPPORTED_PROTOCOLS as OPENCODE_PROTOCOLS
+
+    assert CLAUDE_CODE_ID != OPENCODE_ID
+    assert {CLAUDE_CODE_ID, OPENCODE_ID} == {"engine_a.claude_code", "engine_a.opencode"}
+    assert OPENCODE_PROTOCOLS == frozenset({"openai_chat"})
+    assert CLAUDE_CODE_PROTOCOLS == frozenset({"anthropic_messages"})
+    assert OPENCODE_PROTOCOLS <= set(GATE_PROTOCOLS)

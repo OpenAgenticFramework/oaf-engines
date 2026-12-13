@@ -20,7 +20,7 @@ import httpx
 import pytest
 from oaf_kernel.errors import error_body
 
-from oaf_engines.coding.gate import UsageReader
+from oaf_engines.coding.gate import ModelGate, UsageReader
 from oaf_engines.coding.protocols import (
     ANTHROPIC_MESSAGES,
     GATE_PROTOCOLS,
@@ -219,3 +219,60 @@ def test_every_protocol_the_gate_serves_is_keyed_by_its_own_name_and_has_exact_p
         assert not (protocol.allowed_paths & seen), name
         seen |= protocol.allowed_paths
         assert protocol.model_field, name
+
+
+# --- one answer per step ----------------------------------------------------------------------
+
+
+def test_only_a_protocol_whose_api_has_the_field_names_one() -> None:
+    """``answers_field`` is data about the provider's API, not a rule of its own: the OpenAI chat
+    API takes ``n``, Anthropic's messages API has no such parameter, so it names none and nothing
+    is read from its bodies."""
+    assert OPENAI_CHAT.answers_field == ("n",)
+    assert ANTHROPIC_MESSAGES.answers_field is None
+    assert ANTHROPIC_MESSAGES.answers_asked({"n": 4}) is None
+    assert OPENAI_CHAT.answers_asked({"n": 4}) == 4
+    assert OPENAI_CHAT.answers_asked({}) is None
+
+
+@pytest.mark.parametrize("asked", [2, 4, 0, -1, "1", 1.0, True, [1], {"n": 1}])
+async def test_a_call_that_does_not_ask_for_exactly_one_answer_is_refused(asked: Any) -> None:
+    """A model call takes one step, so it may ask for one answer. Anything else — more than one,
+    none, or a value that is not a count — is refused locally: no step is taken and nothing is
+    forwarded. ``n: 5`` used to be one step and five answers."""
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra={"n": asked}) == 400
+    assert g.gate.refused_answers == [asked]
+    assert g.seen == [], "a call asking for more than one answer was forwarded"
+    assert g.markers == [] and g.gate.calls == []
+
+
+@pytest.mark.parametrize("extra", [{}, {"n": 1}, {"n": None}])
+async def test_a_call_asking_for_one_answer_or_naming_none_is_forwarded(
+    extra: dict[str, Any],
+) -> None:
+    """The control: the same gate forwards a call that asks for one answer, and one that leaves the
+    field out or null (the provider's own default is one)."""
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra=extra) == 200
+    assert g.gate.refused_answers == []
+    assert len(g.seen) == 1 and g.markers == [1]
+
+
+async def test_the_same_body_is_forwarded_on_a_protocol_that_has_no_such_field() -> None:
+    """``n`` means nothing to the Anthropic messages API, so a body carrying it is forwarded there
+    rather than refused: the rule is read from the protocol, never guessed from a field name."""
+    async with Gate(ANTHROPIC_MESSAGES) as g:
+        assert await g.post(ANTHROPIC_MESSAGES.call_path, extra={"n": 4}) == 200
+    assert g.gate.refused_answers == [] and len(g.seen) == 1 and g.markers == [1]
+
+
+async def test_the_one_answer_check_fails_without_the_gates_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mutation beside the check above: with the one place that holds the rule taken away, the
+    call is forwarded and takes a step, which is what the refusal test would then be blind to."""
+    monkeypatch.setattr(ModelGate, "_answers_allowed", lambda self, asked: True)
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra={"n": 5}) == 200
+    assert len(g.seen) == 1 and g.markers == [1]

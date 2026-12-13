@@ -42,7 +42,7 @@ def _current() -> EngineDescriptor:
     return get_engine(list_engines(descriptor_path()), "minimal", __version__)
 
 
-def test_the_shipped_descriptor_file_is_valid_and_holds_all_five_minimal_versions() -> None:
+def test_the_shipped_descriptor_file_is_valid_and_holds_every_engine_this_release_has() -> None:
     descriptors = list_engines(descriptor_path())
     assert [(d.engine_id, d.version) for d in descriptors] == [
         ("minimal", "0.1.0"),
@@ -51,6 +51,7 @@ def test_the_shipped_descriptor_file_is_valid_and_holds_all_five_minimal_version
         ("minimal", "0.4.0"),
         ("minimal", "0.5.0"),
         ("engine_a.claude_code", "0.1.0"),
+        ("engine_a.opencode", "0.1.0"),
     ]
     assert __version__ == "0.5.0"
 
@@ -240,3 +241,92 @@ def test_engine_a_0_1_0_says_what_p3_6a_measured() -> None:
     assert shipped.needs_workspace is True and shipped.needs_git_checkout is False
     assert shipped.image_digest == IMAGE_DIGEST_UNSET
     assert shipped == EngineA.default_descriptor()
+
+
+def test_engine_a_opencode_0_1_0_declares_only_what_a_test_drives() -> None:
+    """``engine_a.opencode@0.1.0`` (oaf-engines#21): a new engine id with its own entry, the four
+    optional events the CLI-agnostic half supplies (all four driven in one run of this engine by
+    ``tests/conformance/test_opencode_conformance.py``),
+    ``can_resume`` false (the CLI's session is under ``HOME``, outside the workspace M10
+    snapshots), a workspace and no git checkout (phase 6), no agent settings, and **one** provider
+    protocol: the CLI reaches the model through the step gate as an OpenAI-compatible provider, and
+    ``tests/opencode/test_adapter.py`` drives a whole run on it. It matches the engine's own
+    descriptor."""
+    from oaf_engines.opencode import ENGINE_ID, ENGINE_VERSION, EngineOpencode
+
+    shipped = get_engine(list_engines(descriptor_path()), ENGINE_ID, ENGINE_VERSION)
+    assert shipped.optional_events == frozenset(
+        {
+            "run.llm_call.completed",
+            "run.progress.reported",
+            "run.tool_call.started",
+            "run.tool_call.completed",
+        }
+    )
+    assert shipped.can_resume is False
+    assert shipped.supported_settings == frozenset()
+    assert shipped.supported_provider_protocols == frozenset({"openai_chat"})
+    assert shipped.needs_workspace is True and shipped.needs_git_checkout is False
+    assert shipped.image_digest == IMAGE_DIGEST_UNSET
+    assert shipped == EngineOpencode.default_descriptor()
+
+
+def test_adding_the_open_coding_engine_changed_no_engine_that_was_already_shipped() -> None:
+    """oaf-engines#21: *no existing engine id changes meaning.* An agent published against any
+    entry this release already had keeps the contract it pinned, so every one of them is asserted
+    whole, field by field, against the values recorded before the new engine was added."""
+    shipped = {(d.engine_id, d.version): d for d in list_engines(descriptor_path())}
+    before: dict[tuple[str, str], tuple[frozenset[str], bool, frozenset[str], bool, bool]] = {
+        ("minimal", "0.1.0"): (
+            frozenset({"run.llm_call.completed"}),
+            True,
+            frozenset(),
+            False,
+            False,
+        ),
+        ("minimal", "0.2.0"): (
+            frozenset({"run.llm_call.completed", "run.tool_call.completed"}),
+            True,
+            frozenset({"git"}),
+            True,
+            True,
+        ),
+        ("minimal", "0.3.0"): (
+            frozenset({"run.llm_call.completed", "run.tool_call.completed"}),
+            True,
+            frozenset({"git", "memory.conversation"}),
+            True,
+            True,
+        ),
+        ("minimal", "0.4.0"): (
+            OPTIONAL_EVENTS,
+            True,
+            frozenset({"git", "memory.conversation"}),
+            True,
+            True,
+        ),
+        ("minimal", "0.5.0"): (
+            OPTIONAL_EVENTS,
+            True,
+            frozenset({"git", "memory.conversation", "reasoning_strategy"}),
+            True,
+            True,
+        ),
+        ("engine_a.claude_code", "0.1.0"): (OPTIONAL_EVENTS, False, frozenset(), True, False),
+    }
+    for key, (events, resumes, settings, workspace, checkout) in before.items():
+        descriptor = shipped[key]
+        assert descriptor.optional_events == events, key
+        assert descriptor.can_resume is resumes, key
+        assert descriptor.supported_settings == settings, key
+        assert descriptor.needs_workspace is workspace, key
+        assert descriptor.needs_git_checkout is checkout, key
+    assert shipped[("minimal", "0.5.0")].supported_provider_protocols == frozenset(
+        {"openai_chat", "anthropic_messages", "gemini"}
+    )
+    assert shipped[("engine_a.claude_code", "0.1.0")].supported_provider_protocols == frozenset(
+        {"anthropic_messages"}
+    )
+    # And the default engine is still the minimal one: the new engine is an id of its own, never a
+    # version of an engine something already points at.
+    assert __version__ == "0.5.0" and ("minimal", __version__) in shipped

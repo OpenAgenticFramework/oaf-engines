@@ -46,7 +46,8 @@ flowchart LR
 | `src/oaf_engines/engine_a/` | the per-CLI half: the CLI's invocation and settings, its stream mapping, and the engine's slug, version and descriptor; later git workspace, verification, JUnit reading, output file, push | 3, 6 |
 | `src/oaf_engines/assistant_tools/` | the assistant's workflow tools (where they live is an open question in the spec) | 4 |
 | `descriptors/engines.json` | the engine descriptors | 3 |
-| `images/minimal`, `images/engine-a` | the two box images | 3 |
+| `src/oaf_engines/opencode/` | the per-CLI half for opencode: its one configuration document, its arguments, its stream mapping, and the engine's slug, version and descriptor | 3 |
+| `images/minimal`, `images/engine-a`, `images/engine-opencode` | the three box images | 3 |
 | `measurements/` | engine A resume and event measurements | 3 |
 
 ## The minimal engine's loop
@@ -85,6 +86,10 @@ Other behaviour in the specification: memory and knowledge search through the ag
 ## Engine A
 
 Engine A wraps the first coding-agent command-line tool named in the platform design. It starts the tool non-interactively, points it at the broker, gives it a platform toolset (report progress, ask a human, save an artifact, search knowledge) as a local stdio tool server, and maps its output stream to run events. In phase 6 it also prepares a git checkout, runs verification after the tool exits (the JUnit report decides green, never the model) and pushes without force, retrying with a rebase. Engine A's image stays in the private registry until the licensing decision on shipping a third-party tool is made.
+
+## The opencode engine
+
+`engine_a.opencode` is the same engine as Engine A with a different CLI on top: the step gate, the platform toolset, the stdio tool server and the adapter are shared (`src/oaf_engines/coding/`), and what is particular to opencode is its invocation module and its stream mapper. It reaches the model through the gate as an **OpenAI-compatible provider**, so its runs use the `openai_chat` protocol and the gate serves them on that protocol's rules; its whole configuration — the provider, the model, the tool server, the permissions, the instructions file — is one JSON document in `OPENCODE_CONFIG_CONTENT`, so no file in the image or in the run's workspace can name another address, another key or another tool server. opencode is MIT-licensed, so its image is public and can be pulled with no credential; because its binary statically links an LGPL-2 component, the image ships a third-party notice that points at that component's source.
 
 ## The state every engine keeps
 
