@@ -19,7 +19,8 @@ tool server, or run a plugin inside the CLI.
 **That takes a check of the workspace, not only a flag.** ``OPENCODE_DISABLE_PROJECT_CONFIG`` is
 set, and opencode 1.19.6 honours it in one of its two configuration loaders. The other one
 (``packages/core/src/config.ts``) reads the project's files whatever the flag says and imports the
-plugins it finds there, with ``OPENCODE_PURE`` set as well. So a workspace that carries opencode
+plugins it finds there (its "no external plugins" switch, ``OPENCODE_PURE``, does not stop it
+either, so it is not set). So a workspace that carries opencode
 configuration is refused before the CLI starts (``project_config``), and the configuration
 directories of the run's own ``HOME`` are emptied before every start, because the agent could have
 written there before the repair turn (``clear_home_config``).
@@ -282,13 +283,25 @@ def project_config(workspace: Path) -> list[str]:
 
 def clear_home_config(home: Path) -> None:
     """Remove every configuration and login the CLI would read from the run's own ``HOME``. It is
-    new and empty at the first start; the agent's shell can write there before the second."""
-    for name in (_CONFIG, ".opencode", f"{_DATA}/auth.json", f"{_DATA}/mcp-auth.json"):
-        path = home / name
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
-        else:
-            path.unlink(missing_ok=True)
+    new and empty at the first start; the agent's shell can write there before the second. A home
+    that cannot be cleared, or whose directories the agent replaced with links (following one would
+    delete somewhere else), is refused."""
+    try:
+        for name in (_CONFIG, ".opencode", f"{_DATA}/auth.json", f"{_DATA}/mcp-auth.json"):
+            path = home / name
+            above = path.parent
+            while above != home:
+                if above.is_symlink():
+                    raise CliRefused("the coding agent's home directory was replaced with a link")
+                above = above.parent
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+    except OSError as failed:
+        raise CliRefused(
+            f"the coding agent's home directory could not be cleared: {type(failed).__name__}"
+        ) from failed
 
 
 def write_tool_servers(directory: Path, *, python: str, socket_path: str) -> Path:

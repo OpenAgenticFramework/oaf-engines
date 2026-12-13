@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr
 
-from oaf_engines.coding.cli import ENV_PASSED, CliSession
+from oaf_engines.coding.cli import ENV_PASSED, CliRefused, CliSession
 from oaf_engines.coding.toolset_server import SERVER_NAME, TOOLSET_SERVER_MODULE
 from oaf_engines.opencode.cli import (
     CLI_COMMAND,
@@ -240,8 +240,8 @@ def test_the_environment_is_built_and_carries_the_document(tmp_path: Path) -> No
 
 def test_the_workspaces_own_configuration_is_refused(tmp_path: Path) -> None:
     """A repository the agent was asked to work on must not be able to name another base URL,
-    another key or another tool server: the CLI is told to read no project configuration at all,
-    and the one document it has is the engine's."""
+    another key or another tool server. The flag covers one of the CLI's two loaders; the check of
+    the workspace (``project_config``, below) covers both."""
     env = build_env(config=_config(tmp_path), home=tmp_path / "home", box_env={})
     assert env["OPENCODE_DISABLE_PROJECT_CONFIG"] == "1"
     # And no catalogue is fetched, so the only provider the CLI knows is the one it was given.
@@ -278,6 +278,22 @@ def test_the_homes_configuration_and_logins_are_cleared_and_its_session_is_kept(
     assert not (tmp_path / ".config/opencode").exists() and not (tmp_path / ".opencode").exists()
     assert [path.name for path in data.iterdir()] == ["opencode.db"]
     clear_home_config(tmp_path)  # nothing to clear is not an error
+
+
+def test_a_home_the_agent_tampered_with_is_refused_and_nothing_outside_it_is_removed(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside" / "opencode"
+    outside.mkdir(parents=True)
+    linked, blocked = tmp_path / "linked", tmp_path / "blocked"
+    linked.mkdir()
+    (linked / ".config").symlink_to(outside.parent)
+    blocked.mkdir()
+    (blocked / ".config").write_text("a file where a directory goes")
+    for home in (linked, blocked):
+        with pytest.raises(CliRefused):
+            clear_home_config(home)
+    assert outside.is_dir()
 
 
 def test_every_directory_the_cli_keeps_state_in_is_inside_this_runs_home(tmp_path: Path) -> None:
