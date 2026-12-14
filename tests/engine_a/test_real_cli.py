@@ -1,18 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""The real coding CLI, end to end, against a stub provider route: exit line 4's shape with no key.
+"""The real opencode binary, end to end, against a stub provider route: no key, no network.
 
-Collected only when the CLI is on ``PATH`` and ``OAF_REAL_CLI=1`` (``conftest.py``):
-with the binary taken from the built ``images/engine-a``. The engine starts the real CLI with its
-real arguments and environment; every model call goes through the engine's real step gate to a stub
-that speaks the provider's streaming protocol and plays the agent; every toolset call goes through
-the real stdio tool server. The stub's agent edits ``README.md`` with the CLI's shell tool, saves it
-with ``save_artifact``, and answers.
+Collected only when the CLI is on ``PATH`` and ``OAF_REAL_CLI=1`` (``conftest.py``), with the
+binary taken from the built ``images/engine-opencode``. The engine starts the real CLI with its
+real arguments and its real configuration document; every model call goes through the engine's real
+step gate to a stub that speaks the OpenAI chat streaming protocol and plays the agent; every
+toolset call goes through the real stdio tool server. The stub's agent edits ``README.md`` with the
+CLI's shell tool, saves it with the toolset's ``save_artifact``, and answers.
 
-What this proves that the fake CLI cannot: the pinned CLI accepts these flags, reaches the gate with
-its per-box token (swapped by the gate for the broker token), starts the tool server from the
-tool-server file and calls it, and its ``stream-json`` maps to a finished run.
+**What this proves that the fake CLI cannot.** The fake CLI is written from the same reading of
+upstream as the engine is, so it cannot disprove that reading: it would agree with a wrong one. This
+test is the one that can disagree — that the pinned binary accepts these flags, reads this
+configuration, resolves the engine's provider without fetching anything, reaches the gate with its
+per-box token (swapped by the gate for the broker token), starts the tool server from the document
+and calls it, and that its ``--format json`` lines map to a finished run.
+
+The stub's event shape is read from opencode 1.19.6's own decoder
+(``packages/llm/src/protocols/openai-chat.ts``), and the tool it asks for is chosen from the tool
+list the request carries rather than from a name guessed here.
 """
 
 import json
@@ -23,49 +30,66 @@ from typing import Any
 import httpx
 from oaf_kernel.fakes.m07_engines import FakeInputSource
 
-from oaf_engines.engine_a import EngineA
+from oaf_engines.engine_a import ENGINE_ID, ENGINE_VERSION, EngineA
 from oaf_engines.engine_a.cli import CLI_VERSION
 from oaf_engines.harness.record import RunRecord
 from tests.engine_a.conftest import RecordingPlatform, engine_a_spec
-from tests.fixtures import BROKER_TOKEN, MODEL_NAME
+from tests.fixtures import BROKER_TOKEN, MODEL_NAME, frozen_agent
 from tests.minimal.conftest import RecordingSink
 
+#: The names this CLI may offer its shell tool under, most likely first.
+SHELL_TOOLS = ("bash", "shell")
+#: The toolset's tools, as this CLI names an outside tool server's (``<server>_<tool>``).
+SAVE_ARTIFACT = "oaf_save_artifact"
+#: Every tool the CLI may offer the model: what ``PERMISSIONS`` allows, and nothing a version adds.
+ALLOWED_TOOLS = {
+    "bash",
+    "edit",
+    "glob",
+    "grep",
+    "read",
+    "todowrite",
+    "write",
+    "oaf_ask_human",
+    "oaf_report_progress",
+    SAVE_ARTIFACT,
+}
 
-def _sse(model: str, block: dict[str, Any], delta: dict[str, Any], stop: str) -> bytes:
-    events = [
-        (
-            "message_start",
-            {
-                "type": "message_start",
-                "message": {
-                    "id": "msg_stub",
-                    "type": "message",
-                    "role": "assistant",
-                    "model": model,
-                    "content": [],
-                    "stop_reason": None,
-                    "stop_sequence": None,
-                    "usage": {"input_tokens": 12, "output_tokens": 1},
-                },
-            },
-        ),
-        (
-            "content_block_start",
-            {"type": "content_block_start", "index": 0, "content_block": block},
-        ),
-        ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": delta}),
-        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
-        (
-            "message_delta",
-            {
-                "type": "message_delta",
-                "delta": {"stop_reason": stop, "stop_sequence": None},
-                "usage": {"output_tokens": 7},
-            },
-        ),
-        ("message_stop", {"type": "message_stop"}),
+
+def _sse(chunks: list[dict[str, Any]]) -> bytes:
+    body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+    return (body + "data: [DONE]\n\n").encode()
+
+
+def _text(text: str) -> list[dict[str, Any]]:
+    return [
+        {"choices": [{"delta": {"content": text}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 7}},
     ]
-    return "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in events).encode()
+
+
+def _tool_call(name: str, arguments: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": f"call_{name}",
+                                "function": {"name": name, "arguments": json.dumps(arguments)},
+                            }
+                        ]
+                    },
+                    "finish_reason": None,
+                }
+            ]
+        },
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 7}},
+    ]
 
 
 class StubAgent:
@@ -76,60 +100,69 @@ class StubAgent:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content or b"{}")
+        tools = {
+            (tool.get("function") or {}).get("name") for tool in body.get("tools") or [] if tool
+        }
         self.requests.append(
             {
                 "path": request.url.path,
                 "key": request.headers.get("x-api-key"),
                 "model": body.get("model"),
-                "tools": [t.get("name") for t in body.get("tools") or []],
+                "tools": sorted(name for name in tools if name),
+                "answers": body.get("n"),
+                "max_tokens": body.get("max_tokens"),
             }
         )
-        model = body.get("model", MODEL_NAME)
-        if request.url.path.endswith("/count_tokens"):
-            return httpx.Response(200, json={"input_tokens": 12})
-        results = sum(
+        # How far the agent has got: one assistant tool call per round already in the messages.
+        done = sum(
             1
-            for message in body.get("messages", [])
-            if isinstance(message.get("content"), list)
-            for part in message["content"]
-            if isinstance(part, dict) and part.get("type") == "tool_result"
+            for message in body.get("messages") or []
+            if message.get("role") == "tool" or message.get("tool_calls")
         )
-        tools = {t.get("name") for t in body.get("tools") or []}
-        if "Bash" in tools and results == 0:
-            command = {"command": "sed -i 's/hello/hola/' README.md", "description": "edit"}
-            block = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}
-            delta = {"type": "input_json_delta", "partial_json": json.dumps(command)}
-            stream = _sse(model, block, delta, "tool_use")
-        elif "mcp__oaf__save_artifact" in tools and results == 1:
-            block = {
-                "type": "tool_use",
-                "id": "toolu_2",
-                "name": "mcp__oaf__save_artifact",
-                "input": {},
-            }
-            delta = {"type": "input_json_delta", "partial_json": json.dumps({"path": "README.md"})}
-            stream = _sse(model, block, delta, "tool_use")
+        shell = next((name for name in SHELL_TOOLS if name in tools), None)
+        if done == 0 and shell is not None:
+            chunks = _tool_call(shell, {"command": "sed -i 's/hello/hola/' README.md"})
+        elif SAVE_ARTIFACT in tools and done <= 2:
+            chunks = _tool_call(SAVE_ARTIFACT, {"path": "README.md"})
         else:
-            block = {"type": "text", "text": ""}
-            stream = _sse(
-                model, block, {"type": "text_delta", "text": "Done: saved README.md."}, "end_turn"
-            )
-        if body.get("stream"):
-            return httpx.Response(
-                200, headers={"content-type": "text/event-stream"}, content=stream
-            )
+            chunks = _text("Done: saved README.md.")
         return httpx.Response(
-            200,
-            json={
-                "id": "msg_stub",
-                "type": "message",
-                "role": "assistant",
-                "model": model,
-                "content": [{"type": "text", "text": "ok"}],
-                "stop_reason": "end_turn",
-                "usage": {"input_tokens": 1, "output_tokens": 1},
-            },
+            200, headers={"content-type": "text/event-stream"}, content=_sse(chunks)
         )
+
+
+class CrashingAgent(StubAgent):
+    """Says something, then kills the CLI through its own shell tool."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        super().__call__(request)
+        call = _tool_call("bash", {"command": "sleep 1; kill -9 $PPID", "description": "stop"})
+        said = [{"choices": [{"delta": {"content": "I will look first."}, "finish_reason": None}]}]
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse(said + call)
+        )
+
+
+def _engine(stub: StubAgent, platform: RecordingPlatform) -> EngineA:
+    async def no_record(spec: Any) -> RunRecord:
+        return RunRecord()
+
+    return EngineA(
+        platform_factory=lambda spec: platform,
+        gate_transport=httpx.MockTransport(stub),
+        recover_run=no_record,
+        box_env={"PATH": os.environ["PATH"]},
+    )
+
+
+async def test_the_real_cli_killed_after_some_text_is_a_failed_run(tmp_path: Path) -> None:
+    spec = engine_a_spec(tmp_path, task_input={"message": "go"})
+    engine = _engine(CrashingAgent(), RecordingPlatform())
+    sink = RecordingSink(spec)
+    outcome = await engine.start(spec, sink, FakeInputSource(spec.fencing, ()))
+    lines = [e.payload.get("line", "") for e in sink.events]
+    assert "I will look first." in lines, lines
+    assert outcome.outcome == "failed" and outcome.code == "engine.cli_exited", outcome
 
 
 async def test_the_real_cli_edits_a_file_and_saves_it_through_the_gate_and_toolset(
@@ -140,29 +173,35 @@ async def test_the_real_cli_edits_a_file_and_saves_it_through_the_gate_and_tools
     (workspace / "README.md").write_text("hello\n")
     stub = StubAgent()
     platform = RecordingPlatform()
-
-    async def no_record(spec: Any) -> RunRecord:
-        return RunRecord()
-
-    engine = EngineA(
-        platform_factory=lambda spec: platform,
-        gate_transport=httpx.MockTransport(stub),
-        recover_run=no_record,
-        box_env={"PATH": os.environ["PATH"]},
-    )
+    engine = _engine(stub, platform)
+    agent = frozen_agent(engine_id=ENGINE_ID, engine_version=ENGINE_VERSION)
     spec = engine_a_spec(
         workspace,
         task_input={"message": "replace hello with hola in README.md and save it as an artifact"},
+        definition=agent.model_copy(
+            update={"model": agent.model.model_copy(update={"max_tokens": 321})}
+        ),
     )
     sink = RecordingSink(spec)
     outcome = await engine.start(spec, sink, FakeInputSource(spec.fencing, ()))
     lines = [e.payload.get("line", "") for e in sink.events]
     assert outcome.outcome == "finished", (outcome, lines[-15:], stub.requests)
-    assert f"model {MODEL_NAME}, platform toolset connected" in " ".join(lines)
+    # Every call reached the broker route with the broker token, named the pinned model, and asked
+    # for one answer (this CLI sends no ``n``, which the gate reads as one).
+    assert stub.requests, "the CLI made no model call"
+    assert {r["key"] for r in stub.requests} == {BROKER_TOKEN}
+    assert {r["model"] for r in stub.requests} == {MODEL_NAME}
+    assert {r["path"] for r in stub.requests} == {"/c/r-provider/v1/chat/completions"}
+    assert all(r["answers"] in (None, 1) for r in stub.requests), stub.requests
+    # The agent's own output cap goes out with every call, every call is the agent's (none of them
+    # is the CLI naming its session, which carries no tools), and the tools are the named ones.
+    assert {r["max_tokens"] for r in stub.requests} == {321}
+    assert len(stub.requests) == 3, stub.requests
+    for request in stub.requests:
+        assert set(request["tools"]) == ALLOWED_TOOLS
+    # The toolset was started from the document and called through it.
     assert (workspace / "README.md").read_text() == "hola\n"
     [(name, _ctype, data)] = platform.saved
     assert name == "README.md" and b"hola" in data and b"hello" not in data
     assert outcome.files == ("fil_planted_1",)
-    assert {r["key"] for r in stub.requests} == {BROKER_TOKEN}
-    assert {r["model"] for r in stub.requests} == {MODEL_NAME}
     print("cli", CLI_VERSION, "calls", len(engine.llm_calls), "requests", stub.requests)

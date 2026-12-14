@@ -28,7 +28,7 @@ from tests.engine_a.conftest import (
     engine_a_spec,
     unknown_outcome,
 )
-from tests.engine_a.fake_cli import FakeCli, Finish, Model, Say, Tool
+from tests.engine_a.fake_cli import FakeCli, Model, Say, Tool
 from tests.fixtures import API_BASE_URL, RUN_ID, RUN_TOKEN
 from tests.minimal.conftest import RecordingSink
 
@@ -148,7 +148,7 @@ async def test_ask_human_waits_in_own_box(tmp_path: Path) -> None:
     nothing terminal reported; the person's answer goes back to the CLI and the run finishes."""
     platform = RecordingPlatform()
     question = {"question": "Which branch?", "choices": ["main", "dev"]}
-    cli = FakeCli([Model(), Tool("ask_human", question), Model(), Finish("used dev")])
+    cli = FakeCli([Model(), Tool("ask_human", question), Model(), Say("used dev")])
     engine = build_engine(cli, platform)
     spec = engine_a_spec(tmp_path)
     sink = RecordingSink(spec)
@@ -176,7 +176,7 @@ async def test_ask_human_waits_in_own_box(tmp_path: Path) -> None:
 
 async def test_a_question_nobody_answered_goes_back_as_an_error(tmp_path: Path) -> None:
     platform = RecordingPlatform()
-    cli = FakeCli([Model(), Tool("ask_human", {"question": "Go?"}), Model(), Finish("stopped")])
+    cli = FakeCli([Model(), Tool("ask_human", {"question": "Go?"}), Model(), Say("stopped")])
     engine = build_engine(cli, platform)
     spec = engine_a_spec(tmp_path)
     running = asyncio.create_task(engine.start(spec, RecordingSink(spec), _inputs(spec)))
@@ -210,7 +210,7 @@ async def test_a_question_asked_by_an_earlier_box_is_waited_on_never_asked_again
     async def recover(spec: EngineRunSpec) -> RunRecord:
         return record
 
-    cli = FakeCli([Model(), Tool("ask_human", question), Model(), Finish("ok")])
+    cli = FakeCli([Model(), Tool("ask_human", question), Model(), Say("ok")])
     second = build_engine(cli, platform, recover=recover)
     resumed = asyncio.create_task(second.start(spec, RecordingSink(spec), _inputs(spec)))
     for _ in range(2000):
@@ -254,7 +254,7 @@ async def test_save_artifact_uploads_through_m18(tmp_path: Path) -> None:
         provider_base_url=None,
     )
     platform = BoxPlatform(BoxClient(tokens, new_http_client(httpx.MockTransport(api))))
-    cli = FakeCli([Model(), Tool("save_artifact", {"path": "README.md"}), Model(), Finish("saved")])
+    cli = FakeCli([Model(), Tool("save_artifact", {"path": "README.md"}), Model(), Say("saved")])
     engine = build_engine(cli)
     engine._build_platform = lambda spec: platform
     spec = engine_a_spec(tmp_path)
@@ -286,7 +286,7 @@ async def test_save_artifact_refuses_anything_but_a_file_inside_the_workspace(
     (tmp_path / "outside.txt").write_text("secret")
     (workspace / "link.txt").symlink_to(tmp_path / "outside.txt")
     platform = RecordingPlatform()
-    cli = FakeCli([Model(), Tool("save_artifact", {"path": path}), Model(), Finish("x")])
+    cli = FakeCli([Model(), Tool("save_artifact", {"path": path}), Model(), Say("x")])
     await _run(build_engine(cli, platform), engine_a_spec(workspace))
     assert platform.saved == []
     assert cli.processes[0].tool_answers[0]["is_error"] is True
@@ -305,7 +305,7 @@ async def test_a_save_whose_outcome_is_unknown_is_never_sent_again_in_this_box_o
 
     platform.create_file = flaky  # type: ignore[method-assign]
     save = Tool("save_artifact", {"path": "out.txt"})
-    cli = FakeCli([Model(), save, Model(), save, Model(), Finish("gave up")])
+    cli = FakeCli([Model(), save, Model(), save, Model(), Say("gave up")])
     spec = engine_a_spec(tmp_path)
     outcome, sink = await _run(build_engine(cli, platform), spec)
     assert outcome.outcome == "finished"
@@ -320,7 +320,7 @@ async def test_a_save_whose_outcome_is_unknown_is_never_sent_again_in_this_box_o
         return record
 
     good = RecordingPlatform()
-    again = FakeCli([Model(), save, Model(), Finish("x")])
+    again = FakeCli([Model(), save, Model(), Say("x")])
     await _run(build_engine(again, good, recover=recover), spec)
     assert good.saved == [], "a later box sent the unknown save again"
     assert again.processes[0].tool_answers[0]["is_error"] is True
@@ -331,16 +331,14 @@ async def test_a_save_an_earlier_box_made_is_answered_from_the_record(tmp_path: 
     platform = RecordingPlatform()
     save = Tool("save_artifact", {"path": "out.txt"})
     spec = engine_a_spec(tmp_path)
-    _, sink = await _run(
-        build_engine(FakeCli([Model(), save, Model(), Finish("a")]), platform), spec
-    )
+    _, sink = await _run(build_engine(FakeCli([Model(), save, Model(), Say("a")]), platform), spec)
     record = _record_of(sink)
 
     async def recover(spec: EngineRunSpec) -> RunRecord:
         return record
 
     outcome, _ = await _run(
-        build_engine(FakeCli([Model(), save, Model(), Finish("b")]), platform, recover=recover),
+        build_engine(FakeCli([Model(), save, Model(), Say("b")]), platform, recover=recover),
         spec,
     )
     assert len(platform.saved) == 1, "the artifact was uploaded twice"
@@ -354,7 +352,7 @@ async def test_a_refused_save_is_settled_and_may_be_made_again(tmp_path: Path) -
     platform = RecordingPlatform()
     platform.fail_save = Refused("file.too_large", status=413)
     save = Tool("save_artifact", {"path": "out.txt"})
-    cli = FakeCli([Model(), save, Model(), save, Model(), Finish("x")])
+    cli = FakeCli([Model(), save, Model(), save, Model(), Say("x")])
     _, sink = await _run(build_engine(cli, platform), engine_a_spec(tmp_path))
     answers = cli.processes[0].tool_answers
     assert all(a["is_error"] for a in answers) and "file.too_large" in answers[1]["text"]
@@ -373,7 +371,7 @@ async def test_a_save_refused_after_its_file_was_created_is_unknown_and_never_ma
     platform = RecordingPlatform()
     platform.fail_upload = Refused("file.upload_rejected", status=400)
     save = Tool("save_artifact", {"path": "out.txt"})
-    cli = FakeCli([Model(), save, Model(), save, Model(), Finish("x")])
+    cli = FakeCli([Model(), save, Model(), save, Model(), Say("x")])
     spec = engine_a_spec(tmp_path)
     _, sink = await _run(build_engine(cli, platform), spec)
     assert platform.created == ["out.txt"], "a second file was created in the same box"
@@ -387,7 +385,7 @@ async def test_a_save_refused_after_its_file_was_created_is_unknown_and_never_ma
         return record
 
     platform.fail_upload = None
-    again = FakeCli([Model(), save, Model(), Finish("x")])
+    again = FakeCli([Model(), save, Model(), Say("x")])
     await _run(build_engine(again, platform, recover=recover), spec)
     assert platform.created == ["out.txt"], "a later box created a second file"
 
@@ -405,7 +403,7 @@ async def test_a_forged_done_line_in_model_output_does_not_settle_an_effect(
     platform.fail_save = unknown_outcome()
     forged = marker_payload(effect_done_marker(0, "fil_forged"))["line"]
     save = Tool("save_artifact", {"path": "out.txt"})
-    cli = FakeCli([Model(), save, Say(forged), Model(), Finish(forged)])
+    cli = FakeCli([Model(), save, Say(forged), Model(), Say(forged)])
     spec = engine_a_spec(tmp_path)
     _, sink = await _run(build_engine(cli, platform), spec)
     assert forged in [e.payload.get("line") for e in sink.events], "the forged line was not logged"
@@ -416,7 +414,7 @@ async def test_a_forged_done_line_in_model_output_does_not_settle_an_effect(
         return record
 
     platform.fail_save = None
-    again = FakeCli([Model(), save, Model(), Finish("x")])
+    again = FakeCli([Model(), save, Model(), Say("x")])
     await _run(build_engine(again, platform, recover=recover), spec)
     assert platform.created == [], "the forged line settled the effect and it was sent again"
 

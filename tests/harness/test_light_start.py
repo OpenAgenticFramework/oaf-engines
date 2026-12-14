@@ -31,7 +31,6 @@ HEAVY = (
     "httpx",
     "fastapi",
     "oaf_engines.engine_a",
-    "oaf_engines.opencode",
     "oaf_engines.minimal",
     "oaf_engines.harness.main",
 )
@@ -64,9 +63,10 @@ def test_the_probe_sees_the_heavy_tree_where_it_is_imported() -> None:
 
 
 def test_the_worker_imports_a_coding_engine_only_for_a_run_that_pins_one() -> None:
-    """Each coding engine costs its own import, so neither is imported for a minimal run — and a
-    second coding engine must not change that. The control lists the engines, which imports both."""
-    coding = ("oaf_engines.engine_a", "oaf_engines.opencode")
+    """The coding engine costs its own import, so it is not imported for a minimal run. The control
+    lists the engines, which imports it — without that half the first two assertions would also
+    hold for an engine that does not exist at all."""
+    coding = ("oaf_engines.engine_a",)
     loaded = _imported_after("import oaf_engines.harness.main")
     assert not loaded & set(coding)
     picked = _imported_after(
@@ -76,7 +76,7 @@ def test_the_worker_imports_a_coding_engine_only_for_a_run_that_pins_one() -> No
     )
     assert not picked & set(coding)
     control = _imported_after(
-        "from oaf_engines.harness.main import ENGINES\nassert len(list(ENGINES)) == 3"
+        "from oaf_engines.harness.main import ENGINES\nassert len(list(ENGINES)) == 2"
     )
     assert set(coding) <= control
 
@@ -86,18 +86,18 @@ def test_engines_answers_every_id_this_release_has() -> None:
     from oaf_engines.engine_a import EngineA
     from oaf_engines.minimal import MinimalEngine
     from oaf_engines.minimal.engine import ENGINE_ID
-    from oaf_engines.opencode import ENGINE_ID as OPENCODE_ID
-    from oaf_engines.opencode import EngineOpencode
 
     engines = harness_main.ENGINES
     assert engines.get(ENGINE_ID) is MinimalEngine
     assert engines.get(ENGINE_A_ID) is EngineA
-    assert engines.get(OPENCODE_ID) is EngineOpencode
     assert engines.get("no-such-engine") is None
+    # The retired id answers nothing, which is what makes the swap a swap rather than an addition
+    # (oaf-engines#21). A registry that still answered it would hand M09 an engine whose image no
+    # longer carries that CLI.
+    assert engines.get("engine_a.claude_code") is None
     assert dict(engines) == {
         ENGINE_ID: MinimalEngine,
         ENGINE_A_ID: EngineA,
-        OPENCODE_ID: EngineOpencode,
     }
 
 

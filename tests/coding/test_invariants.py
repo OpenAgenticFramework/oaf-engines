@@ -42,7 +42,7 @@ from oaf_engines.harness.record import RunRecord, read_effects, read_markers
 from oaf_engines.minimal.tools import OfferedTool
 from tests.conformance.test_engine_a_conformance import EngineAHarness
 from tests.engine_a.conftest import RecordingPlatform, build_engine, engine_a_spec, unknown_outcome
-from tests.engine_a.fake_cli import FakeCli, Finish, Model, Tool
+from tests.engine_a.fake_cli import FakeCli, Model, Say, Tool
 from tests.minimal.conftest import RecordingSink
 
 _WAIT_S = 10.0
@@ -72,7 +72,7 @@ async def check_no_model_call_past_max_steps(workspace: Path) -> None:
     """With two steps left and a CLI that tries three calls, the third never reaches the provider
     and the run ends ``limit_reached(max_steps)``."""
     seen: list[dict[str, Any]] = []
-    cli = FakeCli([Model(), Model(), Model(), Finish("too late")])
+    cli = FakeCli([Model(), Model(), Model(), Say("too late")])
     spec = engine_a_spec(workspace)
     spec = spec.model_copy(update={"limits": spec.limits.model_copy(update={"max_steps": 2})})
     outcome, sink = await _run(build_engine(cli, seen=seen), spec)
@@ -102,7 +102,7 @@ async def check_no_silent_model_switch(workspace: Path) -> None:
     """A CLI that names a model other than the pinned one is refused locally: nothing reaches the
     provider route, and the run fails ``engine.llm_error``."""
     seen: list[dict[str, Any]] = []
-    cli = FakeCli([Model(model="another-model"), Finish("x")])
+    cli = FakeCli([Model(model="another-model"), Say("x")])
     outcome, _ = await _run(build_engine(cli, seen=seen), engine_a_spec(workspace))
     assert seen == [], "a call naming another model was forwarded to the provider"
     assert outcome.outcome == "failed" and outcome.code == "engine.llm_error"
@@ -136,7 +136,7 @@ async def check_an_unknown_effect_is_never_sent_again(workspace: Path) -> None:
 
     platform.create_file = flaky  # type: ignore[method-assign]
     save = Tool("save_artifact", {"path": "out.txt"})
-    cli = FakeCli([Model(), save, Model(), save, Model(), Finish("gave up")])
+    cli = FakeCli([Model(), save, Model(), save, Model(), Say("gave up")])
     spec = engine_a_spec(workspace)
     outcome, sink = await _run(build_engine(cli, platform), spec)
     assert outcome.outcome == "finished"
@@ -152,7 +152,7 @@ async def check_an_unknown_effect_is_never_sent_again(workspace: Path) -> None:
         return record
 
     later = RecordingPlatform()
-    again = FakeCli([Model(), save, Model(), Finish("x")])
+    again = FakeCli([Model(), save, Model(), Say("x")])
     await _run(build_engine(again, later, recover=recover), spec)
     assert later.created == [], "a later box sent the unknown effect again"
 
@@ -178,7 +178,7 @@ async def check_the_engines_own_action_is_a_question_never_an_approval(workspace
     itself would be a second gate nobody else can see."""
     platform = RecordingPlatform()
     question = {"question": "Which branch?", "choices": ["main", "dev"]}
-    cli = FakeCli([Model(), Tool("ask_human", question), Model(), Finish("used dev")])
+    cli = FakeCli([Model(), Tool("ask_human", question), Model(), Say("used dev")])
     engine = build_engine(cli, platform)
     spec = engine_a_spec(workspace)
     running = asyncio.create_task(_run(engine, spec))

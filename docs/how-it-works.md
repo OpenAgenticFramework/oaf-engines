@@ -47,7 +47,7 @@ flowchart LR
 | `src/oaf_engines/assistant_tools/` | the assistant's workflow tools (where they live is an open question in the spec) | 4 |
 | `descriptors/engines.json` | the engine descriptors | 3 |
 | `src/oaf_engines/opencode/` | the per-CLI half for opencode: its one configuration document, its arguments, its stream mapping, and the engine's slug, version and descriptor | 3 |
-| `images/minimal`, `images/engine-a`, `images/engine-opencode` | the three box images | 3 |
+| `images/minimal`, `images/engine-a` | the two box images | 3 |
 | `measurements/` | engine A resume and event measurements | 3 |
 
 ## The minimal engine's loop

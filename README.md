@@ -37,14 +37,12 @@ A box image, and the check it runs on itself:
 DOCKER_BUILDKIT=1 docker build -f images/minimal/Dockerfile -t oaf-engines-minimal .
 docker run --rm --read-only oaf-engines-minimal --self-test   # prints: ok
 DOCKER_BUILDKIT=1 docker build -f images/engine-a/Dockerfile -t oaf-engines-engine-a .
-docker run --rm --read-only oaf-engines-engine-a --self-test  # also checks the CLI and that no login state is in the image
-DOCKER_BUILDKIT=1 docker build -f images/engine-opencode/Dockerfile -t oaf-engines-opencode .
-docker run --rm --read-only oaf-engines-opencode --self-test  # the same checks, for opencode
+docker run --rm --read-only oaf-engines-engine-a --self-test  # also checks opencode is there and that no login state is in the image
 ```
 
-`oaf-engines-minimal` and `oaf-engines-opencode` are **public**: they can be pulled with no
-credential. `oaf-engines-engine-a` is not — its CLI's redistribution terms are not reviewed. The
-opencode image ships `/opt/oaf/THIRD_PARTY_NOTICES.md` for the MIT and LGPL-2 components in it.
+`oaf-engines-minimal` and `oaf-engines-engine-a` are both **public**: they can be pulled with no
+credential. Engine A's image ships `/opt/oaf/THIRD_PARTY_NOTICES.md` for the MIT and LGPL-2
+components in it.
 
 An engine does not run on its own: it runs in a box the orchestrator starts. Run the whole platform with `docker compose up` from the [glue repository](https://github.com/OpenAgenticFramework/OpenAgenticFramework); see [Getting started](https://openagenticframework.github.io/OpenAgenticFramework/getting-started.html).
 

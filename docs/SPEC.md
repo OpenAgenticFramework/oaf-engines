@@ -22,7 +22,7 @@ box — and their box images:
 | Engine A (`engine_a.<cli>`) | 3 | The per-CLI half for the first coding-agent CLI named in design 6.6, pointed at the broker: its invocation and settings, its stream mapping, and the engine's slug, version and descriptor; phase 6 adds git workspaces, platform-run verification and a safe push |
 | The opencode engine (`engine_a.opencode`) | 3 | The per-CLI half for **opencode**, the first open coding CLI (oaf-engines#21): its one configuration document (`OPENCODE_CONFIG_CONTENT`), its arguments, its stream mapping, and the engine's slug, version and descriptor. MIT-licensed, so its image is public |
 | Engine descriptors | 3 | A static, versioned data file shipped with each release: id, version, image digest, optional events, `can_resume`, supported settings and provider protocols, workspace and git needs |
-| Images | 3 | `images/minimal`, `images/engine-a` and `images/engine-opencode`, pushed by digest; each digest is written into its descriptor entry |
+| Images | 2 | `images/minimal` and `images/engine-a`, pushed by digest; each digest is written into its descriptor entry |
 | The assistant on the minimal engine, with its workflow tools | 4 | an `assistant_conversation` run offers the signed `oaf/assistant` package's tools (oaf-box) and keeps its memory in the conversation; the three sample descriptions and the exit test (open question 1, ruled) |
 
 The **engine interface itself**, the descriptor schema, `FakeEngine` and the conformance suite live in
@@ -154,7 +154,7 @@ stateDiagram-v2
 
 A resumable engine (`can_resume: true`, the minimal engine) does not wait in its box: M9 stops the box and
 calls `resume(spec, snapshot, …)` in a fresh one. Engine A keeps its box, claim and credential while it
-waits: P3-6a measured `can_resume` false for `engine_a.claude_code@0.1.0` (M09 *Waiting*; M07 OQ 1,
+waits: P3-6a measured `can_resume` false for engine A's coding engine (M09 *Waiting*; M07 OQ 1,
 `measurements/results/2026-11-18.txt`).
 
 ## 4. Interfaces
@@ -169,7 +169,7 @@ waits: P3-6a measured `can_resume` false for `engine_a.claude_code@0.1.0` (M09 *
 | Engine events (as M09 run events) | required: `run.engine.started`, `run.log.appended`, `run.output.produced`, `run.engine.finished`, `run.engine.failed`, `run.input.marked_untrusted` (when it happens), `run.limit.reached` (when it happens), `run.input.accepted` (long-lived); always allowed, sent before every model call and required of a resumable engine: `run.llm_call.started` (oaf-kernel#178); optional, declared: `run.llm_call.completed`, `run.tool_call.started` / `.completed`, `run.progress.reported` | [M07 *Engine events*](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M07-engines.md#engine-events-written-through-m09-as-run-events-m09-owns-storage-names-and-delivery-adr-0015); payloads in [M09 section 4](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M09-orchestrator.md#4-events) |
 | Error codes in `run.engine.failed` | `engine.not_found`, `engine.setting_unsupported`, `engine.provider_unsupported`, `engine.cannot_resume`, `engine.gave_up`, `engine.limit_max_steps`, `engine.limit_max_spend`, `engine.llm_error`, `engine.output_invalid`, `engine.cli_exited`, `engine.child_failed`; phase 6 adds `git.checkout_failed`, `git.rebase_conflict`, `git.push_failed` | [M07 section 5](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M07-engines.md#5-errors); phase 6 plan (Tasks 0, 1g) |
 | Engine descriptors | per engine and version: id, version, image digest, `optional_events`, `can_resume`, supported settings, provider protocols, workspace / git needs | [M07 section 1](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M07-engines.md#1-owns) |
-| Images | `images/minimal` (minimal engine + `oaf-box` library and built-ins), `images/engine-a` (the CLI at a pinned version; private registry only, decision D4), `images/engine-opencode` (opencode at a pinned version; **public**, with its MIT and LGPL-2 third-party notice in the image) | M07 section 1 |
+| Images | `images/minimal` (minimal engine + `oaf-box` library and built-ins), `images/engine-a` (opencode at a pinned version; **public**, with its MIT and LGPL-2 third-party notice in the image) | M07 section 1 |
 | Engine A phase 6 functions | `prepare_checkout`, `run_verification`, `push_with_retry`, `read_output_file` | phase 6 plan Task 1g; M07 amendment (`GitWorkspace`, `VerifySpec`, `output_file`) |
 | The assistant's run (`assistant_conversation`) | its tools: the pins of the signed `oaf/assistant` package only, built with oaf-box's `assistant_tool_runner` (mount verified, installed code checked byte for byte; any failure is `engine.setting_unsupported` before a model call); the executor's one line per public call forwarded through the sink, no second pair from the engine; memory through `listAssistantTurns` / `appendAssistantTurns` | [M15 *Platform-provided tools*](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M15-meta-assistant.md#platform-provided-tools); oaf-engines#5 |
 
@@ -284,10 +284,11 @@ waits: P3-6a measured `can_resume` false for `engine_a.claude_code@0.1.0` (M09 *
    transcript it does continue, but it accepts a truncated, partly unreadable or edited transcript
    without complaint, so a resumable engine A needs the transcript in the snapshot and a digest the
    engine holds outside the box (a new engine version).
-   P3-6 fixed the slug as `engine_a.claude_code` (`engine_a.claude_code@0.1.0`), and oaf-engines#21 added
-   `engine_a.opencode@0.1.0` beside it with the same answers, measured the same way through the shared
-   half (`tests/conformance/test_opencode_conformance.py`); no existing engine id changed meaning and
-   `minimal` is still the default engine. A CLI's model calls
+   P3-6 fixed the slug as `engine_a.claude_code`, and oaf-engines#21 (14 Dec 2026) **retired that id
+   and replaced it with `engine_a.opencode@0.1.0`**, which carries the same answers, measured the same
+   way through the shared half (`tests/conformance/test_engine_a_conformance.py`). Engine A ships one
+   coding CLI in one image; an agent published against the retired id no longer starts, which is the
+   one contract this broke, and `minimal` is still the default engine. A CLI's model calls
    go through the engine's in-box step gate (base URL), which forwards them unchanged to the provider
    broker route, sends `run.llm_call.started` before each, refuses any past `max_steps`, any model but the
    pinned one, and any call asking for more than one answer (`n` above 1 on `openai_chat`: it would be

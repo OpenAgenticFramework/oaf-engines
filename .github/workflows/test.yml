@@ -156,10 +156,10 @@ jobs:
         run: uv run ruff format --check .
       - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
         run: uv run mypy src
-      # The conformance suites skip exactly three names (``real_only``, once per engine: the
-      # minimal engine, engine A and opencode) and deselect exactly twenty (ten per coding engine;
-      # see tests/conformance/conftest.py). Both numbers are in the line pytest prints, so a change
-      # to either shows up in this log rather than quietly.
+      # The conformance suites skip exactly two names (``real_only``, once per engine: the minimal
+      # engine and engine A) and deselect exactly ten (the coding engine's; see
+      # tests/conformance/conftest.py). Both numbers are in the line pytest prints, so a change to
+      # either shows up in this log rather than quietly.
       - if: ${{ github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true' }}
         run: uv run pytest -q
 
@@ -204,9 +204,10 @@ jobs:
           test "$id" = "10001" || { echo "the box ran as uid $id"; exit 1; }
           entry=$(docker inspect --format '{{json .Config.Entrypoint}}' oaf-engines-ingestion:ci)
           test "$entry" = '["python","-m","oaf_box.ingestion.task"]' || { echo "entry point: $entry"; exit 1; }
-      # Engine A's image: built, never pushed from here. It installs the coding CLI from the
-      # vendor's public package at the pinned version; its self-test checks the CLI is there and
-      # that the image carries no login state.
+      # Engine A's image: built, never pushed from here. It installs opencode from upstream's
+      # public npm package at the pinned version, and the build itself is a check -- it fails if
+      # the installed CLI reports a version other than the pin. The self-test then checks the CLI
+      # is there and that the image carries no login state.
       - name: build engine A
         run: |
           DOCKER_BUILDKIT=1 docker build \
@@ -268,31 +269,18 @@ jobs:
           docker run --rm --pid "container:$cid" --user 10001 --cap-drop ALL \
             --security-opt no-new-privileges:true --network none --entrypoint ls "$image" /proc/1/root/run/oaf \
             >/dev/null || { echo "a capture container could not read /proc/1/root"; exit 1; }
-      # The opencode image (oaf-engines#21): built here, never pushed from here. The build itself
-      # is a check -- it fails if the installed CLI reports a version other than the pin -- and the
-      # self-test then checks the CLI is there and that the image carries no login state. The
-      # notice the image's MIT and LGPL-2 components require must be IN the image, because a
-      # published image is what a recipient receives.
-      - name: build the opencode engine
-        run: |
-          DOCKER_BUILDKIT=1 docker build \
-            -f images/engine-opencode/Dockerfile -t oaf-engines-opencode:ci .
-      - name: the opencode image checks itself, unprivileged, on a read-only root
-        run: |
-          out=$(docker run --rm --read-only oaf-engines-opencode:ci --self-test)
-          test "$out" = "ok" || { echo "--self-test said: $out"; exit 1; }
-          id=$(docker run --rm --read-only --entrypoint id oaf-engines-opencode:ci -u)
-          test "$id" = "10001" || { echo "the box ran as uid $id"; exit 1; }
+      # The notice the image's MIT and LGPL-2 components require must be IN the image, because a
+      # published image is what a recipient receives, and this image is published (oaf-engines#21).
       - name: it carries the third-party notice its licences require
         run: |
-          out=$(docker run --rm --read-only --entrypoint head oaf-engines-opencode:ci \
+          out=$(docker run --rm --read-only --entrypoint head oaf-engines-engine-a:ci \
             -n 1 /opt/oaf/THIRD_PARTY_NOTICES.md)
           case "$out" in
             *"Third-party notices"*) echo "the notice is in the image" ;;
             *) echo "the notice is not in the image: $out"; exit 1 ;;
           esac
           for text in opencode-MIT LGPL-2.0 LGPL-2.1; do
-            docker run --rm --read-only --entrypoint test oaf-engines-opencode:ci \
+            docker run --rm --read-only --entrypoint test oaf-engines-engine-a:ci \
               -s "/opt/oaf/licenses/$text.txt" || { echo "no licence text $text"; exit 1; }
           done
       # The fake CLI in the tests is written from the same reading of upstream as the engine, so
@@ -301,13 +289,13 @@ jobs:
       - name: the engine drives the real opencode from the image
         run: |
           mkdir -p "$RUNNER_TEMP/opencode-bin"
-          cid=$(docker create oaf-engines-opencode:ci)
+          cid=$(docker create oaf-engines-engine-a:ci)
           docker cp "$cid:/usr/local/bin/opencode" "$RUNNER_TEMP/opencode-bin/opencode"
           docker rm "$cid" >/dev/null
           uv python install 3.12
           uv sync --frozen
           PATH="$RUNNER_TEMP/opencode-bin:$PATH" OAF_REAL_CLI=1 \
-            uv run pytest -q tests/opencode/test_real_cli.py
+            uv run pytest -q tests/engine_a/test_real_cli.py
 
       - if: always()
-        run: docker image rm -f oaf-engines-minimal:ci oaf-engines-ingestion:ci oaf-engines-engine-a:ci oaf-engines-opencode:ci || true
+        run: docker image rm -f oaf-engines-minimal:ci oaf-engines-ingestion:ci oaf-engines-engine-a:ci || true

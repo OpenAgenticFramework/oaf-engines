@@ -1,23 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""A stand-in for the coding CLI, for every engine A test that does not run the real one.
+"""A stand-in for opencode, for every test of this engine that does not run the real one.
 
-It is started by ``EngineA`` exactly as the real CLI is (a ``CliInvocation``: arguments, built
-environment, workspace, task on stdin) and behaves as the real one does on the outside:
+It is started by ``EngineA`` exactly as the real CLI is (a ``CliInvocation``: arguments,
+built environment, workspace, task on stdin) and behaves as the real one does on the outside:
 
-* a **model call** is an HTTP request to ``ANTHROPIC_BASE_URL`` with ``ANTHROPIC_API_KEY`` as its
-  ``x-api-key`` and ``ANTHROPIC_MODEL`` as its model, so it goes through the engine's real step gate
+* it reads **its whole configuration from ``OPENCODE_CONFIG_CONTENT``**, as the real CLI does, and
+  uses nothing else: a test that breaks the configuration breaks this CLI the same way.
+* a **model call** is an HTTP request to the configured provider's ``baseURL`` +
+  ``/chat/completions``, with its ``apiKey`` as a bearer token and the configured model's own name
+  in the body — which is the OpenAI chat protocol, so it goes through the engine's real step gate
   to the gate's upstream (a mock provider route in these tests). An error answer ends the session
-  with an error result, as the real CLI does after its retries. ``call_path`` is the path it posts
-  to: the real CLI speaks the Anthropic protocol, and a run whose route names another one is served
-  by the gate on that protocol's path, so a test of one passes its path here.
-* a **tool call** goes to the platform toolset through the socket named in the tool-server file
-  passed with ``--mcp-config``, with the same client function the stdio tool server uses.
-* its stdout is the CLI's ``stream-json``: an init line, assistant lines, tool result lines, and a
-  result line.
+  with an error line, as the real CLI does after its retries.
+* a **tool call** goes to the platform toolset through the socket named in the configuration's
+  ``mcp`` entry, with the same client function the stdio tool server uses.
+* its stdout is the CLI's ``--format json``: one JSON object per line, each with a ``type``, the
+  session id and the message part (opencode 1.19.6, ``packages/opencode/src/cli/cmd/run.ts``).
+  There is **no closing line**: the real CLI's loop ends when the session goes idle.
 
-What it does is a **script** of the steps below, one script per start; a start with ``--resume``
+What it does is a **script** of the steps below, one script per start; a start with ``--continue``
 (the structured repair turn) plays ``repair`` instead. Every token here is planted.
 """
 
@@ -26,41 +28,50 @@ import contextlib
 import json
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import httpx
-from oaf_kernel.errors import error_body
 
 from oaf_engines.coding.toolset_server import ask_engine
 from oaf_engines.engine_a.cli import CliInvocation, CliProcess
+from tests.coding.provider import FAIL_FIELD, SPEND_FIELD
 
-#: Where the real CLI posts a model call: the Anthropic protocol's path, with the beta marker it
-#: sends. ``ANTHROPIC_CALL_PATH`` is the default for every fake start.
-ANTHROPIC_CALL_PATH = "/v1/messages?beta=true"
+#: Where the real CLI posts a model call, under the configured provider's base URL. It is the
+#: default for every fake start; ``call_path`` overrides it, which is how a test drives a CLI
+#: posting a path the run's protocol does not serve -- a real failure mode, since the path the gate
+#: answers on is the run's protocol's and not the CLI's habit.
+CHAT_PATH = "/chat/completions"
 
-#: The body field the mock provider route reads to answer an error instead of a message.
-FAIL_FIELD = "planted_fail"
-#: The body field the mock route reads to answer as the broker does for a call over the run's max
-#: spend (oaf-runner#73): ``403`` with the kernel error body ``broker.max_spend_reached``.
-SPEND_FIELD = "planted_spend_refused"
+# The planted body fields are defined beside the route that reads them, so the fake and the route
+# cannot drift (``tests.coding.provider``).
+
+#: The session id this CLI makes for itself. The real one makes its own too, which is why the
+#: engine continues the repair turn with ``--continue`` rather than with an id of its own.
+SESSION_ID = "ses_planted_opencode"
 
 
 @dataclass(frozen=True)
 class Say:
-    """An assistant text line."""
+    """An assistant text part, finished. The last one of a run is the run's answer."""
 
     text: str
 
 
 @dataclass(frozen=True)
 class Model:
-    """One model call through the base URL. ``fails``: the provider answers 500.
-    ``spend_refused``: the broker refuses it for the run's max spend."""
+    """One model call through the configured base URL. ``fails``: the provider answers 500.
+    ``spend_refused``: the broker refuses it for the run's max spend. ``model``: a model other than
+    the configured one (the gate must refuse it). ``answers``: ask the provider for this many
+    answers in one call (``n``; the gate must refuse anything but one). ``tokens``: the counts the
+    step reports, or ``reports_tokens=False`` for a step that reports none — which the real CLI's
+    schema does not allow, and a stream from another version might."""
 
     fails: bool = False
     spend_refused: bool = False
-    model: str | None = None  # another model than the pinned one (the gate must refuse it)
+    model: str | None = None
+    answers: int | None = None
+    tokens: dict[str, Any] | None = None
+    reports_tokens: bool = True
 
 
 @dataclass(frozen=True)
@@ -72,14 +83,8 @@ class Tool:
 
 
 @dataclass(frozen=True)
-class Finish:
-    text: str
-    usage: dict[str, int] | None = None
-
-
-@dataclass(frozen=True)
 class Crash:
-    """Exit with ``code`` and no result line."""
+    """Exit with ``code`` and no text part."""
 
     code: int = 1
 
@@ -89,68 +94,45 @@ class Hang:
     """Wait until killed."""
 
 
-Step = Say | Model | Tool | Finish | Crash | Hang
+Step = Say | Model | Tool | Crash | Hang
 
 
-def mock_provider(seen: list[dict[str, Any]] | None = None) -> httpx.MockTransport:
-    """The provider route behind the gate: a message for every call, 500 when asked to fail, and
-    the broker's own max-spend refusal when asked for it.
-
-    ``seen`` collects each request as the route received it: the URL and the headers it carried,
-    which is how a test checks what reached the broker."""
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content or b"{}")
-        if seen is not None:
-            seen.append({"url": str(request.url), "headers": dict(request.headers), "body": body})
-        if body.get(SPEND_FIELD):
-            return httpx.Response(
-                403,
-                json=error_body("broker.max_spend_reached", language="en", request_id="req_x"),
-            )
-        if body.get(FAIL_FIELD):
-            return httpx.Response(500, json={"type": "error", "error": {"type": "api_error"}})
-        return httpx.Response(
-            200,
-            json={
-                "id": "msg_planted",
-                "type": "message",
-                "role": "assistant",
-                "model": body.get("model"),
-                "content": [{"type": "text", "text": "ok"}],
-                # Both namings in one answer, so the same route serves a gate reading Anthropic's
-                # names and one reading the OpenAI protocol's (``coding.protocols``).
-                "usage": {
-                    "input_tokens": 3,
-                    "output_tokens": 1,
-                    "prompt_tokens": 3,
-                    "completion_tokens": 1,
-                },
-            },
-        )
-
-    return httpx.MockTransport(answer)
+def _config(invocation: CliInvocation) -> dict[str, Any]:
+    """The configuration the engine gave this CLI, read where the real CLI reads it."""
+    return dict(json.loads(invocation.env["OPENCODE_CONFIG_CONTENT"]))
 
 
-def _socket_path(argv: Sequence[str]) -> str:
-    config = Path(argv[list(argv).index("--mcp-config") + 1])
-    server = json.loads(config.read_text("utf-8"))["mcpServers"]["oaf"]
-    args = server["args"]
-    return str(args[args.index("--socket") + 1])
+def _provider(config: dict[str, Any]) -> dict[str, Any]:
+    """The one configured provider: its id, base URL, key and model."""
+    providers = config["provider"]
+    [(provider_id, provider)] = list(providers.items())
+    [(model_id, _)] = list(provider["models"].items())
+    return {
+        "id": provider_id,
+        "base_url": provider["options"]["baseURL"],
+        "api_key": provider["options"]["apiKey"],
+        "model": model_id,
+    }
+
+
+def _socket_path(config: dict[str, Any]) -> str:
+    server = config["mcp"]["oaf"]
+    command = server["command"]
+    return str(command[command.index("--socket") + 1])
 
 
 class FakeProcess:
     def __init__(
-        self,
-        invocation: CliInvocation,
-        script: Sequence[Step],
-        call_path: str = ANTHROPIC_CALL_PATH,
+        self, invocation: CliInvocation, script: Sequence[Step], call_path: str = CHAT_PATH
     ) -> None:
         self.invocation = invocation
         self.call_path = call_path
+        self.config = _config(invocation)
+        self.provider = _provider(self.config)
         self.script = tuple(script)
         self._lines: asyncio.Queue[str | None] = asyncio.Queue()
         self._code: int | None = None
+        self._part = 0
         self._task = asyncio.get_running_loop().create_task(self._play())
         self.tool_answers: list[dict[str, Any]] = []
         self.model_answers: list[int] = []
@@ -159,103 +141,96 @@ class FakeProcess:
     def stderr_tail(self) -> str:
         return "planted stderr line"
 
-    def _emit(self, line: dict[str, Any]) -> None:
-        self._lines.put_nowait(json.dumps(line))
+    def _emit(self, kind: str, **data: Any) -> None:
+        self._lines.put_nowait(
+            json.dumps({"type": kind, "timestamp": 1, "sessionID": SESSION_ID, **data})
+        )
+
+    def _emit_part(self, kind: str, part_type: str, **part: Any) -> None:
+        self._part += 1
+        self._emit(
+            kind,
+            part={
+                "id": f"prt_{self._part}",
+                "sessionID": SESSION_ID,
+                "messageID": "msg_planted",
+                "type": part_type,
+                **part,
+            },
+        )
 
     async def _play(self) -> None:
-        env = self.invocation.env
-        argv = self.invocation.argv
-        session = argv[argv.index("--resume") + 1] if "--resume" in argv else "planted-session"
-        self._emit(
-            {
-                "type": "system",
-                "subtype": "init",
-                "session_id": session,
-                "model": env.get("ANTHROPIC_MODEL"),
-                "apiKeySource": "ANTHROPIC_API_KEY",
-                "mcp_servers": [{"name": "oaf", "status": "connected"}],
-            }
-        )
         code = 0
         try:
-            for n, step in enumerate(self.script):
+            self._emit_part("step_start", "step-start")
+            for step in self.script:
                 match step:
                     case Say(text=text):
-                        self._emit(
-                            {
-                                "type": "assistant",
-                                "message": {
-                                    "id": f"msg_{n}",
-                                    "model": env.get("ANTHROPIC_MODEL"),
-                                    "content": [{"type": "text", "text": text}],
-                                },
-                            }
-                        )
-                    case Model(fails=fails, spend_refused=spend_refused, model=model):
-                        status = await self._model_call(fails, model, spend_refused)
+                        self._emit_part("text", "text", text=text, time={"start": 1, "end": 2})
+                    case Model(
+                        fails=fails,
+                        spend_refused=spend_refused,
+                        model=model,
+                        answers=answers,
+                        tokens=tokens,
+                        reports_tokens=reports_tokens,
+                    ):
+                        status = await self._model_call(fails, model, spend_refused, answers)
                         self.model_answers.append(status)
                         if status >= 400:
                             self._emit(
-                                {
-                                    "type": "result",
-                                    "subtype": "error_during_execution",
-                                    "is_error": True,
-                                    "result": f"API Error: {status}",
-                                    "session_id": session,
-                                }
+                                "error",
+                                error={
+                                    "name": "APIError",
+                                    "data": {
+                                        "message": f"API error {status}",
+                                        "statusCode": status,
+                                        "isRetryable": False,
+                                    },
+                                },
                             )
                             code = 1
                             return
-                    case Tool(name=name, arguments=arguments):
-                        self._emit(
-                            {
-                                "type": "assistant",
-                                "message": {
-                                    "id": f"msg_{n}",
-                                    "content": [
-                                        {
-                                            "type": "tool_use",
-                                            "id": f"tu_{n}",
-                                            "name": f"mcp__oaf__{name}",
-                                            "input": arguments,
-                                        }
-                                    ],
-                                },
+                        counts = (
+                            {}
+                            if not reports_tokens
+                            else {
+                                "tokens": tokens
+                                or {
+                                    "input": 3,
+                                    "output": 1,
+                                    "reasoning": 0,
+                                    "cache": {"read": 0, "write": 0},
+                                }
                             }
                         )
+                        self._emit_part(
+                            "step_finish", "step-finish", reason="stop", cost=0, **counts
+                        )
+                    case Tool(name=name, arguments=arguments):
                         answer = await asyncio.to_thread(
                             ask_engine,
-                            _socket_path(argv),
+                            _socket_path(self.config),
                             {"op": "call", "name": name, "arguments": arguments},
                         )
                         self.tool_answers.append(answer)
-                        self._emit(
-                            {
-                                "type": "user",
-                                "message": {
-                                    "content": [
-                                        {
-                                            "type": "tool_result",
-                                            "tool_use_id": f"tu_{n}",
-                                            "content": answer.get("text", ""),
-                                            "is_error": bool(answer.get("is_error")),
-                                        }
-                                    ]
+                        state: dict[str, Any] = {"status": "completed", "input": arguments}
+                        if answer.get("is_error"):
+                            state = {
+                                "status": "error",
+                                "input": arguments,
+                                "error": {
+                                    "type": "unknown",
+                                    "message": str(answer.get("text", "")),
                                 },
                             }
+                        self._emit_part(
+                            "tool_use",
+                            "tool",
+                            callID=f"call_{self._part}",
+                            tool=f"oaf_{name}",
+                            state=state,
                         )
-                    case Finish(text=text, usage=usage):
-                        line: dict[str, Any] = {
-                            "type": "result",
-                            "subtype": "success",
-                            "is_error": False,
-                            "result": text,
-                            "session_id": session,
-                        }
-                        if usage is not None:
-                            line["usage"] = usage
-                        self._emit(line)
-                        return
                     case Crash(code=crash):
                         code = crash
                         return
@@ -265,21 +240,29 @@ class FakeProcess:
             self._code = code
             self._lines.put_nowait(None)
 
-    async def _model_call(self, fails: bool, model: str | None, spend_refused: bool = False) -> int:
-        env = self.invocation.env
+    async def _model_call(
+        self,
+        fails: bool,
+        model: str | None,
+        spend_refused: bool = False,
+        answers: int | None = None,
+    ) -> int:
         body: dict[str, Any] = {
-            "model": model or env.get("ANTHROPIC_MODEL"),
-            "max_tokens": 16,
+            "model": model or self.provider["model"],
             "messages": [{"role": "user", "content": "planted"}],
+            "stream": True,
+            "stream_options": {"include_usage": True},
         }
+        if answers is not None:
+            body["n"] = answers
         if fails:
             body[FAIL_FIELD] = True
         if spend_refused:
             body[SPEND_FIELD] = True
         async with httpx.AsyncClient(trust_env=False) as client:
             response = await client.post(
-                f"{env['ANTHROPIC_BASE_URL']}{self.call_path}",
-                headers={"x-api-key": env["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"},
+                f"{self.provider['base_url']}{self.call_path}",
+                headers={"authorization": f"Bearer {self.provider['api_key']}"},
                 json=body,
             )
         return response.status_code
@@ -302,13 +285,14 @@ class FakeProcess:
 
 
 class FakeCli:
-    """A ``CliLauncher``: each start plays ``script``, or ``repair`` when it resumes the session."""
+    """A ``CliLauncher``: each start plays ``script``, or ``repair`` when it continues the
+    session."""
 
     def __init__(
         self,
         script: Sequence[Step],
         repair: Sequence[Step] = (),
-        call_path: str = ANTHROPIC_CALL_PATH,
+        call_path: str = CHAT_PATH,
     ) -> None:
         self.script = tuple(script)
         self.repair = tuple(repair)
@@ -318,7 +302,7 @@ class FakeCli:
 
     async def __call__(self, invocation: CliInvocation) -> CliProcess:
         self.invocations.append(invocation)
-        script = self.repair if "--resume" in invocation.argv else self.script
+        script = self.repair if "--continue" in invocation.argv else self.script
         process = FakeProcess(invocation, script, self.call_path)
         self.processes.append(process)
         return process

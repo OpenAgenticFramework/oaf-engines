@@ -104,13 +104,10 @@ class _Engines(Mapping[str, type[MinimalEngine]]):
         if self._all is None:
             from oaf_engines.engine_a import ENGINE_ID as ENGINE_A_ID
             from oaf_engines.engine_a import EngineA
-            from oaf_engines.opencode import ENGINE_ID as OPENCODE_ID
-            from oaf_engines.opencode import EngineOpencode
 
             self._all = {
                 ENGINE_ID: MinimalEngine,
                 ENGINE_A_ID: EngineA,
-                OPENCODE_ID: EngineOpencode,
             }
         return self._all
 
@@ -130,9 +127,10 @@ class _Engines(Mapping[str, type[MinimalEngine]]):
 ENGINES: Mapping[str, type[MinimalEngine]] = _Engines()
 
 #: Set by a coding engine's image: which image this is, so ``--self-test`` also checks its CLI.
+#: There is one coding image (oaf-engines#21): engine A's, which ships opencode. A second one
+#: would be a second name here and a second row in ``coding`` below, and nothing else.
 IMAGE_ENV = "OAF_ENGINE_IMAGE"
 ENGINE_A_IMAGE = "engine-a"
-OPENCODE_IMAGE = "engine-opencode"
 
 
 def _say(message: str) -> None:
@@ -158,8 +156,6 @@ def self_test() -> int:
         return EXIT_SOFTWARE
     from oaf_engines.engine_a import adapter as engine_a_adapter
     from oaf_engines.engine_a import cli as engine_a_cli
-    from oaf_engines.opencode import adapter as opencode_adapter
-    from oaf_engines.opencode import cli as opencode_cli
 
     minimal = get_engine(descriptors, ENGINE_ID, __version__)
     built = MinimalEngine(descriptor=minimal).descriptor
@@ -187,14 +183,6 @@ def self_test() -> int:
             engine_a_adapter.EngineA,
             engine_a_cli.CLI_COMMAND,
             engine_a_cli.login_state,
-        ),
-        (
-            OPENCODE_IMAGE,
-            opencode_adapter.ENGINE_ID,
-            opencode_adapter.ENGINE_VERSION,
-            opencode_adapter.EngineOpencode,
-            opencode_cli.CLI_COMMAND,
-            opencode_cli.login_state,
         ),
     )
     for image_name, engine_id, engine_version, engine_class, command, login_state in coding:

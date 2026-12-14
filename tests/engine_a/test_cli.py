@@ -18,7 +18,7 @@ from pydantic import SecretStr
 
 from oaf_engines.coding.cli import ENV_PASSED, CliRefused, CliSession
 from oaf_engines.coding.toolset_server import SERVER_NAME, TOOLSET_SERVER_MODULE
-from oaf_engines.opencode.cli import (
+from oaf_engines.engine_a.cli import (
     CLI_COMMAND,
     CLI_PACKAGE,
     CLI_VERSION,

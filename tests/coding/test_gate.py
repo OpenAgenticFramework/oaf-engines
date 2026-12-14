@@ -18,7 +18,7 @@ from pydantic import SecretStr
 
 from oaf_engines.coding.gate import ModelGate, UsageReader, validated_target
 from oaf_engines.minimal.limits import StepBudget
-from tests.engine_a.fake_cli import SPEND_FIELD, mock_provider
+from tests.coding.provider import SPEND_FIELD, mock_provider
 
 MODEL = "fixture-engine-chat"
 UPSTREAM = "http://broker.test:8080/c/r-provider"

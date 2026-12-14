@@ -99,7 +99,7 @@ ALL_JOBS = {"test.yml": {"changes", "test", "image"}}
 #: there is nothing there for a pull-request gate to save.
 UNGATED = {
     "ci.yml": {"validate"},
-    "images.yml": {"minimal", "ingestion", "engine-a", "engine-opencode", "descriptor"},
+    "images.yml": {"minimal", "ingestion", "engine-a", "descriptor"},
 }
 
 
@@ -303,7 +303,7 @@ def test_the_readme_is_heavy_because_every_engine_image_copies_it() -> None:
         for path in found
         if re.search(r"^COPY\b.*\bREADME\.md\b", path.read_text(), re.M)
     )
-    assert copied == ["engine-a", "engine-opencode", "minimal"], copied
+    assert copied == ["engine-a", "minimal"], copied
 
 
 def test_markdown_where_it_may_be_a_fixture_a_template_or_part_of_an_image_is_heavy() -> None:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""Each coding engine's image and its engine agree about the CLI it ships.
+"""Engine A's image and its engine agree about the CLI it ships.
 
 Two files state the same facts — the package and version installed, the command the engine runs,
 which image this is, where the CLI's cache lives — and a box only works when they match. The image
@@ -16,14 +16,14 @@ from pathlib import Path
 import pytest
 
 from oaf_engines.engine_a import cli as engine_a_cli
-from oaf_engines.harness.main import ENGINE_A_IMAGE, IMAGE_ENV, OPENCODE_IMAGE
-from oaf_engines.opencode import cli as opencode_cli
+from oaf_engines.harness.main import ENGINE_A_IMAGE, IMAGE_ENV
 
 IMAGES = Path(__file__).resolve().parents[1] / "images"
 
+#: The coding images, one per coding CLI. There is one (oaf-engines#21): engine A's, which ships
+#: opencode. This stays a list so a second one is a row rather than a rewrite.
 CODING = [
     pytest.param("engine-a", ENGINE_A_IMAGE, engine_a_cli, id="engine-a"),
-    pytest.param("engine-opencode", OPENCODE_IMAGE, opencode_cli, id="engine-opencode"),
 ]
 
 
@@ -85,20 +85,20 @@ def test_the_command_the_engine_runs_is_on_the_images_path(
     assert f"/usr/local/bin/{command}\n" in _dockerfile(directory)
 
 
-def test_the_opencode_image_prepares_the_cache_directory_the_engine_points_at() -> None:
+def test_engine_as_image_prepares_the_cache_directory_the_engine_points_at() -> None:
     """On a read-only root the CLI cannot make the directories it makes at startup, so the image
     makes them. The engine uses that directory only when it is there (``cache_dir``), which is why
     the path is one constant in two files."""
-    text = _dockerfile("engine-opencode")
-    assert f"mkdir -p {opencode_cli.IMAGE_CACHE_DIR}/opencode/bin" in text
+    text = _dockerfile("engine-a")
+    assert f"mkdir -p {engine_a_cli.IMAGE_CACHE_DIR}/opencode/bin" in text
 
 
-def test_the_opencode_image_ships_the_third_party_notice_and_names_its_licences() -> None:
+def test_engine_as_image_ships_the_third_party_notice_and_names_its_licences() -> None:
     """The LGPL-2 notice is not a line in a commit message: it is a file in the image, at a path
     the image's own label names, and the licence label says what is in it."""
-    notice = IMAGES / "engine-opencode" / "THIRD_PARTY_NOTICES.md"
-    text = _dockerfile("engine-opencode")
-    assert f"COPY --chown=root:root images/engine-opencode/{notice.name}" in text
+    notice = IMAGES / "engine-a" / "THIRD_PARTY_NOTICES.md"
+    text = _dockerfile("engine-a")
+    assert f"COPY --chown=root:root images/engine-a/{notice.name}" in text
     assert 'org.openagenticframework.third-party-notices="/opt/oaf/THIRD_PARTY_NOTICES.md"' in text
     [licences] = re.findall(r'org\.opencontainers\.image\.licenses="([^"]+)"', text)
     assert "MIT" in licences and "LGPL-2" in licences and "Apache-2.0" in licences
@@ -106,7 +106,7 @@ def test_the_opencode_image_ships_the_third_party_notice_and_names_its_licences(
     body = notice.read_text("utf-8")
     # Every claim in it is checkable: the version it was checked against, upstream's licence text,
     # upstream's source, and the source of the component that is only LGPL-2.
-    assert opencode_cli.CLI_VERSION in body
+    assert engine_a_cli.CLI_VERSION in body
     assert "https://raw.githubusercontent.com/anomalyco/opencode/v1.19.6/LICENSE" in body
     assert "https://github.com/anomalyco/opencode" in body
     assert "https://github.com/oven-sh/bun/blob/main/LICENSE.md" in body
@@ -114,11 +114,15 @@ def test_the_opencode_image_ships_the_third_party_notice_and_names_its_licences(
     assert "MIT" in body and "LGPL-2" in body
 
 
-def test_only_the_opencode_image_of_the_two_coding_images_is_published() -> None:
-    """opencode is MIT, so its image is public; the first CLI's licence review is still pending
-    (decision D4), so that one says on itself that it must never be published."""
-    opencode = _dockerfile("engine-opencode")
+def test_the_coding_image_is_published_and_no_longer_says_a_licence_review_is_pending() -> None:
+    """opencode is MIT, so engine A's image is public. The pending-review label went with the
+    vendor CLI (oaf-engines#21): an image that still carried it would be telling a recipient it
+    must never be published, which is now false, and the images workflow publishes it either way --
+    so a stale label here is a contradiction nothing else in the build would notice.
+
+    There is one coding image, so this also asserts the second one is gone: a directory that still
+    held a Dockerfile would be an image nothing builds and nothing checks."""
     engine_a = _dockerfile("engine-a")
-    assert "PUBLIC" in opencode and "no credential" in opencode
-    assert "org.openagenticframework.licence-review" in engine_a
-    assert "org.openagenticframework.licence-review" not in opencode
+    assert "PUBLIC" in engine_a and "no credential" in engine_a
+    assert "org.openagenticframework.licence-review" not in engine_a
+    assert sorted(d.name for d in IMAGES.iterdir() if d.is_dir()) == ["engine-a", "minimal"]
