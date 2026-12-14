@@ -43,7 +43,7 @@ jobs:
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker" >> "$GITHUB_ENV"
           DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version
 
-      # The private GHCR of this organisation and nowhere else (repo rule "Never").
+      # This organisation's GHCR and nowhere else (repo rule "Never").
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v3
         with:
           registry: ghcr.io
@@ -85,12 +85,8 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "pushed $image@$digest"
 
-      # Private means private: an image a client can pull with no credential is a published
-      # image. Asked anonymously, the registry must refuse (401/403) or not know it (404); a 200
-      # fails the job, and so does any other answer, because "could not look" is not "private".
       # oaf-engines-minimal is published on purpose (it bundles no third-party program), so an
       # anonymous client must be able to pull it: a 200 is required, and any other answer fails.
-      # Engine A's job below keeps the opposite check: it must never be anonymously readable.
       - name: the pushed image is anonymously readable
         run: |
           set -euo pipefail
@@ -177,7 +173,6 @@ jobs:
 
       # oaf-engines-minimal is published on purpose (it bundles no third-party program), so an
       # anonymous client must be able to pull it: a 200 is required, and any other answer fails.
-      # Engine A's job below keeps the opposite check: it must never be anonymously readable.
       - name: the pushed image is anonymously readable
         run: |
           set -euo pipefail

@@ -269,7 +269,7 @@ waits: P3-6a measured `can_resume` false for engine A's coding engine (M09 *Wait
 | R22 | The broker reaches only providers in the run's scope |
 | Phase 3 Gaps 6, 17, 19, 20 | Vertex refused; which knowledge is untrusted; engine A's toolset as a local stdio tool server; the CLI installed at build from the vendor's public package, private registry only (decision D4) |
 | Phase 6 Gaps G1, G5, G6, G7, G8 | Brokered git credentials; never force-push; platform-run verification; `output_file`; encrypting CNI for the box → broker hop (Task 4e fallback adds a sidecar only in engine A pods) |
-| [Decision D4](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/overview/decisions.md) | Shipping a third-party CLI in the engine A image — option A: installed at build from the vendor's public package at a pinned version; private registry only until the licence review on the go-public checklist |
+| [Decision D4](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/overview/decisions.md) | Shipping a third-party CLI in the engine A image — the image ships opencode, which is MIT, installed at build from its public package at a pinned version. The image is public |
 
 ## 8. Open questions touching this repository
 
@@ -284,11 +284,8 @@ waits: P3-6a measured `can_resume` false for engine A's coding engine (M09 *Wait
    transcript it does continue, but it accepts a truncated, partly unreadable or edited transcript
    without complaint, so a resumable engine A needs the transcript in the snapshot and a digest the
    engine holds outside the box (a new engine version).
-   P3-6 fixed the slug as `engine_a.claude_code`, and oaf-engines#21 (14 Dec 2026) **retired that id
-   and replaced it with `engine_a.opencode@0.1.0`**, which carries the same answers, measured the same
-   way through the shared half (`tests/conformance/test_engine_a_conformance.py`). Engine A ships one
-   coding CLI in one image; an agent published against the retired id no longer starts, which is the
-   one contract this broke, and `minimal` is still the default engine. A CLI's model calls
+   Engine A now ships opencode as `engine_a.opencode@0.1.0`, which gives the same answers, checked
+   through the shared half (`tests/conformance/test_engine_a_conformance.py`). A CLI's model calls
    go through the engine's in-box step gate (base URL), which forwards them unchanged to the provider
    broker route, sends `run.llm_call.started` before each, refuses any past `max_steps`, any model but the
    pinned one, and any call asking for more than one answer (`n` above 1 on `openai_chat`: it would be
