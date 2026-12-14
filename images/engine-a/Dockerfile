@@ -25,7 +25,7 @@
 # Built and pushed by digest by .github/workflows/images.yml; the digest is written into the
 # descriptor file entry for ``engine_a.claude_code``.
 
-# The coding CLI is now installed by the user/*.
+# The image ships no coding CLI; an operator supplies one (see #41).
 
 
 
