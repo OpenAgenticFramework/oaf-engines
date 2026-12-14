@@ -1,4 +1,4 @@
-# Third-party notices — `oaf-engines-opencode`
+# Third-party notices — `oaf-engines-engine-a`
 
 This image carries one third-party program, **opencode**, and that program statically links
 components under the **LGPL-2** and **LGPL-2.1**. All are recorded here, with the upstream URLs each statement was
