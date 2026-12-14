@@ -25,18 +25,8 @@
 # Built and pushed by digest by .github/workflows/images.yml; the digest is written into the
 # descriptor file entry for ``engine_a.claude_code``.
 
-# The vendor's package, installed with npm in a stage of its own: node and npm stay behind, and the
-# runtime gets the one native binary the package installs for this platform.
-FROM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS cli
+# The coding CLI is now installed by the user/*.
 
-ARG CLI_PACKAGE=@anthropic-ai/claude-code
-ARG CLI_VERSION=2.1.312
-
-RUN npm install --global --no-audit --no-fund "${CLI_PACKAGE}@${CLI_VERSION}" \
- && npm cache clean --force \
- && cp "$(npm root --global)/${CLI_PACKAGE}/bin/claude.exe" /opt/coding-cli \
- && chmod 0755 /opt/coding-cli \
- && test "$(/opt/coding-cli --version | cut -d' ' -f1)" = "${CLI_VERSION}"
 
 
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS build
@@ -92,7 +82,6 @@ RUN apt-get update \
 RUN groupadd --gid 10001 oaf \
  && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin oaf
 
-COPY --from=cli --chown=root:root /opt/coding-cli /usr/local/bin/claude
 COPY --from=build --chown=root:root /opt/oaf/venv /opt/oaf/venv
 
 # The image itself must carry no login: no home directory holds CLI state (``--self-test``).
