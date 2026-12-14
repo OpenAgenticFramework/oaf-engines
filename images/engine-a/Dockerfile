@@ -8,11 +8,8 @@
 #
 # What is different, and why:
 #
-#  1. **The coding CLI is installed at build time from the vendor's public package at a pinned
-#     version** (phase 3 Gaps 20, decision D4, option A). The version is the one ADR 0019's spike
-#     measured working through the broker; it is the same constant the adapter names
-#     (``oaf_engines.engine_a.cli.CLI_VERSION``), and the build fails if the installed CLI reports
-#     another.
+#  1. **The image ships no coding CLI** (phase 3 Gaps 20, decision D4, option A). The CLI is
+#     supplied by the operator until #21 lands; this image only provides the harness and adapter.
 #  2. **The licence review is pending.** The CLI's terms for redistribution have not been reviewed
 #     (decision D4; the review is on the go-public checklist). Until it is, this image is pushed
 #     **only to the organisation's private GHCR**, never to a public registry, and the images
@@ -56,14 +53,10 @@ RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS runtime
 
-ARG CLI_PACKAGE=@anthropic-ai/claude-code
-ARG CLI_VERSION=2.1.312
-
 LABEL org.opencontainers.image.title="oaf-engines engine A" \
       org.opencontainers.image.description="The OpenAgenticFramework engine A: a coding-agent CLI pointed at the credential broker, one agent run per container" \
       org.opencontainers.image.source="https://github.com/OpenAgenticFramework/oaf-engines" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      org.openagenticframework.coding-cli="${CLI_PACKAGE}@${CLI_VERSION}" \
       org.openagenticframework.licence-review="pending: the coding CLI's redistribution terms are not reviewed (decision D4, go-public checklist); private registry only, never publish this image publicly"
 
 # HOME is the workspace's, as in the minimal image; the CLI is given a HOME of its own per run.
