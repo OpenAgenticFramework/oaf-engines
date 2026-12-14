@@ -99,3 +99,22 @@ async def test_a_structured_answer_is_judged_on_itself_not_on_the_draft_before_i
     assert outcome.outcome == "finished"
     assert outcome.output == {"data": {"rows": ["a"]}}
     assert _said(sink) == 0
+
+
+async def test_a_closed_conversations_structured_result_is_not_taken_cut_off() -> None:
+    """The structured result is asked for once, after the conversation has closed: nobody is left
+    to ask for the rest, and what reads it is a program."""
+    outcome, sink = await _run(
+        answer("one"),
+        answer("two"),
+        _cut(_structured(["a"])),
+        inputs=2,
+        long_lived=True,
+        output_schema=SCHEMA,
+    )
+    assert (outcome.outcome, outcome.code, outcome.message) == (
+        "failed",
+        "engine.gave_up",
+        _CUT_OFF,
+    )
+    assert [e.payload["seq"] for e in sink.events if e.type == "run.input.accepted"] == [1, 2]
