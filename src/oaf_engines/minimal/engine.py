@@ -1261,6 +1261,8 @@ class MinimalEngine:
                     "engine.gave_up",
                     f"the model ended with {response.stop_reason} and no text",
                 )
+            if response.stop_reason == "max_tokens" and not definition.long_lived:
+                return await self._fail(sink, "engine.gave_up", _CUT_OFF)
             output = {"answer": answer}
         if state.pull_request is not None:
             if schema is None:
@@ -1480,6 +1482,14 @@ class MinimalEngine:
                 return Stopped(reason=self._stop)
         added.append(response.message)
         state.response = response
+        if (
+            response.stop_reason == "max_tokens"
+            and definition.output_schema is None
+            and _text_of(response)
+        ):
+            # Said on the run in every case. A one-shot run then fails (``_held_turn``); a
+            # conversation goes on, because the person reading it can ask for the rest.
+            await self._log(sink, _CUT_OFF)
         state.messages = messages
         stored = for_storage(added, state.tool_ids)
         state.history.extend(stored)
@@ -2050,6 +2060,9 @@ class MinimalEngine:
                     "the answer did not match the output schema after one repair turn",
                 )
             return await self._fail(sink, self._code_of(failed), self._reason(failed))
+        if answered.responses[-1].stop_reason == "max_tokens":
+            # The start of a list can match the schema as well as the whole list does.
+            return await self._fail(sink, "engine.gave_up", _CUT_OFF)
         # Exactly the validated value, whatever its type: an array, a string or a number is the
         # answer the schema asked for, not something to wrap.
         return {"data": answered.value}
@@ -3312,6 +3325,13 @@ class _TurnState:
     response: ChatResponse | None = None
     messages: list[Message] = field(default_factory=list)
 
+
+#: Why a run whose answer stopped at the model's output limit failed (#17). What came is the start
+#: of an answer, and nothing after it (a workflow step, an API caller) can tell it from a whole one.
+_CUT_OFF = (
+    "the answer was cut off: the model reached its output limit before finishing. Raise the "
+    "agent's output limit, or ask for a shorter answer"
+)
 
 #: An unpaired surrogate: UTF-8 cannot carry one, and a Python ``str`` holds a valid pair as one
 #: code point, so anything in this range is unpaired.
