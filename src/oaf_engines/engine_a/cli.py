@@ -116,7 +116,7 @@ __all__ = [
 
 #: The upstream package and the version the image installs. opencode is MIT (its ``LICENSE``), so
 #: the image carrying it is public; the binary statically links an LGPL-2 component, which the
-#: image's third-party notice points at (``images/engine-opencode``).
+#: image's third-party notice points at (``images/engine-a``).
 CLI_PACKAGE = "opencode-ai"
 CLI_VERSION = "1.19.6"
 #: The command the package installs.
@@ -132,7 +132,7 @@ PROVIDER_ID = "oaf"
 PROVIDER_PACKAGE = "@ai-sdk/openai-compatible"
 
 #: Where this CLI would say its API key came from, if it said so at all: the provider the engine
-#: configured. **Its JSON stream names no credential source**, so unlike the retired CLI's, this
+#: configured. **Its JSON stream names no credential source**, so this
 #: answer is never contradicted in the stream and the base's check cannot fire for it
 #: (``engine_a.stream_map``). What stands in its place is the gate: it answers ``401`` to any
 #: request not carrying this box's own token, so a call made with any other credential reaches no
@@ -354,7 +354,7 @@ def build_config(session: CliSession, *, tool_servers: Mapping[str, Any]) -> dic
                 "npm": PROVIDER_PACKAGE,
                 "name": "OpenAgenticFramework step gate",
                 "options": {
-                    "baseURL": f"{session.gate_url}/v1",
+                    "baseURL": session.gate_url,
                     # The CLI's own token, never the broker token: only the gate accepts it.
                     "apiKey": session.cli_token.get_secret_value(),
                 },

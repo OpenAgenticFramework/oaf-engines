@@ -144,12 +144,14 @@ ANTHROPIC_MESSAGES = GateProtocol(
     answer_usage_at=("usage",),
 )
 
-#: The OpenAI chat-completions API: ``POST /v1/chat/completions``. There is no token-counting path,
+#: The OpenAI chat-completions API: ``POST /chat/completions``, with no ``/v1``: a provider's
+#: address for this protocol already ends in it, and the broker adds this path after that address.
+#: There is no token-counting path,
 #: so every forwarded request is a model call and takes a step. A streamed answer carries its
 #: counts on a chunk of its own (``stream_options.include_usage``), with no event type to key on.
 OPENAI_CHAT = GateProtocol(
     name="openai_chat",
-    call_path="/v1/chat/completions",
+    call_path="/chat/completions",
     free_paths=frozenset(),
     allowed_query=frozenset(),
     model_field=("model",),

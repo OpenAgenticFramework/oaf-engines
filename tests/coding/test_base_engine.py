@@ -69,17 +69,9 @@ async def _run(engine: Any, spec: EngineRunSpec) -> tuple[Any, RecordingSink]:
     return await engine.start(spec, sink, FakeInputSource(spec.fencing, ())), sink
 
 
-#: The engine configures the CLI's provider with a base URL ending in ``/v1`` (``engine_a.cli``),
-#: and the fake posts ``base_url + call_path``. So a protocol's path as the fake must be given it is
-#: that protocol's full path with the base URL's own prefix taken off. Asserted rather than assumed:
-#: if the engine ever stops putting ``/v1`` in the base URL, these tests would silently start
-#: posting somewhere neither protocol serves, which is the reassuring direction.
-_BASE_SUFFIX = "/v1"
-
-
 def _as_posted(protocol: Any) -> str:
-    assert protocol.call_path.startswith(_BASE_SUFFIX), protocol.call_path
-    return protocol.call_path[len(_BASE_SUFFIX) :]
+    """The path the fake is given: it posts ``base_url + path``, and the base URL is the gate's."""
+    return str(protocol.call_path)
 
 
 async def test_the_base_runs_a_whole_turn_on_a_protocol_other_than_the_clis_own(

@@ -16,7 +16,10 @@ of another, which is what a union of every protocol's paths would do.
 import json
 from typing import Any
 
+import anthropic
 import httpx
+import httpx2
+import openai
 import pytest
 from oaf_kernel.errors import error_body
 
@@ -42,6 +45,29 @@ async def test_the_gate_serves_each_protocols_own_call_path(protocol: GateProtoc
     assert [s["url"] for s in g.seen] == [f"{UPSTREAM}{protocol.call_path}"]
     assert {s["headers"]["x-api-key"] for s in g.seen} == {TOKEN}
     assert g.markers == [1] and [(c.ok, c.status) for c in g.gate.calls] == [(True, 200)]
+
+
+def test_a_call_lands_on_the_path_the_provider_sdk_would_use() -> None:
+    """The gate forwards its ``call_path`` onto the broker route, and the broker puts that after
+    the provider's own address. Those addresses are written for the providers' SDKs, which is what
+    the minimal engine uses: OpenAI's ends in ``/v1`` and Anthropic's does not. A gate that adds a
+    segment of its own sends every real call to a page that does not exist."""
+    route = "http://broker.test/c/r-provider"
+    sent: list[str] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        sent.append(str(request.url))
+        return httpx2.Response(400, json={"error": {"message": "seen"}})
+
+    http = httpx2.Client(transport=httpx2.MockTransport(answer))
+    chat = openai.OpenAI(base_url=route, api_key="k", http_client=http, max_retries=0)
+    with pytest.raises(openai.BadRequestError):
+        chat.chat.completions.create(model="m", messages=[])
+    messages = anthropic.Anthropic(base_url=route, api_key="k", http_client=http, max_retries=0)
+    with pytest.raises(anthropic.BadRequestError):
+        messages.messages.create(model="m", messages=[], max_tokens=1)
+    assert sent[0] == route + OPENAI_CHAT.call_path
+    assert sent[1].split("?")[0] == route + ANTHROPIC_MESSAGES.call_path
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)

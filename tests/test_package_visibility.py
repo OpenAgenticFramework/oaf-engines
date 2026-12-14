@@ -44,7 +44,7 @@ def test_only_a_private_or_missing_package_may_be_pushed_to(
 
 def test_every_image_job_asks_before_it_pushes() -> None:
     workflow = (SCRIPT.parent.parent / "workflows" / "images.yml").read_text("utf-8")
-    for package in ("oaf-engines-minimal", "oaf-engines-engine-a"):
+    for package in ("oaf-engines-minimal", "oaf-engines-opencode"):
         check = max(
             workflow.find(f"package_visibility.py {package}"),
             workflow.find(f"package_visibility.py --public {package}"),
@@ -76,24 +76,18 @@ def test_a_published_package_may_be_pushed_to_only_while_public(
 def test_every_image_this_release_ships_is_checked_public_before_and_after_its_push() -> None:
     """Which images are published is a licence decision, and it is stated twice in each job: the
     package's visibility before the push, and what an anonymous pull of the pushed digest must
-    answer. ``oaf-engines-minimal`` bundles no third-party program and ``oaf-engines-engine-a``
-    bundles an MIT-licensed one (oaf-engines#21), so both are public.
+    answer. ``oaf-engines-minimal`` bundles no third-party program and ``oaf-engines-opencode``
+    bundles an MIT-licensed one, so both are public.
 
-    Engine A's image was **private** while it shipped the vendor CLI, whose redistribution terms
-    were unreviewed (decision D4). Retiring that CLI is what makes it publishable, so the two
-    checks must have flipped together: a job left asking for *private* would refuse to push the
-    image this change exists to publish, and -- worse in the other direction -- a job still
-    asserting the pushed digest is **not** anonymously readable would fail on an image that is
-    now meant to be. Both old spellings are asserted absent, because a stale one is the failure
-    that reads as a licence decision nobody made."""
+    Both checks must say public: one left asking for *private* would refuse the push, or fail on
+    the published image."""
     workflow = (SCRIPT.parent.parent / "workflows" / "images.yml").read_text("utf-8")
     assert workflow.count("package_visibility.py --public oaf-engines-minimal") == 2
-    assert workflow.count("package_visibility.py --public oaf-engines-engine-a") == 1
-    # The private spellings, gone with the CLI that needed them.
-    assert "package_visibility.py oaf-engines-engine-a" not in workflow
+    assert workflow.count("package_visibility.py --public oaf-engines-opencode") == 1
+    assert "package_visibility.py oaf-engines-opencode" not in workflow
     assert '200) echo "the image is publicly readable"; exit 1' not in workflow
     # The job's after-push check, read from that job's own text onwards.
-    engine_a = workflow[workflow.index("package_visibility.py --public oaf-engines-engine-a") :]
+    engine_a = workflow[workflow.index("package_visibility.py --public oaf-engines-opencode") :]
     assert '200) echo "anonymous pull allowed: public, as decided"' in engine_a
     assert "an anonymous pull of a published image was refused" in engine_a
     # And the notice the licences require is checked inside the image before it is pushed.

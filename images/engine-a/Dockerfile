@@ -7,16 +7,9 @@
 # file or a log (the private Python packages come through BuildKit's SSH mounts); UID 10001 on a
 # read-only root; every base pinned by digest; ``--self-test`` prints ``ok``.
 #
-# **This image shipped the vendor CLI until 14 Dec 2026** (oaf-engines#21, and oaf-engines#49, which
-# removed it). It ships opencode instead, and there is one coding image rather than one per CLI:
-# anything else an operator wants is installed afterwards by one generic command (oaf-engines#41).
-# The engine id the descriptor names changed with it, from ``engine_a.claude_code`` to
-# ``engine_a.opencode``.
-#
 # What is different from the minimal image, and why:
 #
-#  1. **This image is PUBLIC**, which the vendor CLI's unreviewed redistribution terms did not
-#     allow. opencode is MIT-licensed (its LICENSE, recorded with its URL in
+#  1. **This image is PUBLIC.** opencode is MIT-licensed (its LICENSE, recorded with its URL in
 #     THIRD_PARTY_NOTICES.md beside this file), so its image may be published and anyone who
 #     installs the platform can pull it with no credential and use it with their own provider key.
 #     The images workflow checks the package is public before it pushes and that an anonymous pull

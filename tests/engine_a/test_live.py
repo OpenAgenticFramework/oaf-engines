@@ -140,7 +140,7 @@ class ScanningPlatform(RecordingPlatform):
         processes = [pid for pid in _descendants(me) if pid != self.broker_pid]
         env_and_memory = [_scan_process(pid) for pid in processes]
         file_hits = 0
-        for root in [self.workspace, *Path("/tmp").glob("oaf-engine-a-*")]:
+        for root in [self.workspace, *Path("/tmp").glob("oaf-opencode-*")]:
             for path in root.rglob("*"):
                 if path.is_file():
                     try:
@@ -183,7 +183,7 @@ async def _run(
                 route="live",
                 base_url=broker[0],
                 provider_id=PROVIDER,
-                protocol="anthropic_messages",
+                protocol="openai_chat",
             ),
         ),
     )

@@ -4,7 +4,7 @@
 """The real opencode binary, end to end, against a stub provider route: no key, no network.
 
 Collected only when the CLI is on ``PATH`` and ``OAF_REAL_CLI=1`` (``conftest.py``), with the
-binary taken from the built ``images/engine-opencode``. The engine starts the real CLI with its
+binary taken from the built ``images/engine-a``. The engine starts the real CLI with its
 real arguments and its real configuration document; every model call goes through the engine's real
 step gate to a stub that speaks the OpenAI chat streaming protocol and plays the agent; every
 toolset call goes through the real stdio tool server. The stub's agent edits ``README.md`` with the
@@ -191,7 +191,7 @@ async def test_the_real_cli_edits_a_file_and_saves_it_through_the_gate_and_tools
     assert stub.requests, "the CLI made no model call"
     assert {r["key"] for r in stub.requests} == {BROKER_TOKEN}
     assert {r["model"] for r in stub.requests} == {MODEL_NAME}
-    assert {r["path"] for r in stub.requests} == {"/c/r-provider/v1/chat/completions"}
+    assert {r["path"] for r in stub.requests} == {"/c/r-provider/chat/completions"}
     assert all(r["answers"] in (None, 1) for r in stub.requests), stub.requests
     # The agent's own output cap goes out with every call, every call is the agent's (none of them
     # is the CLI naming its session, which carries no tools), and the tools are the named ones.

@@ -20,21 +20,17 @@ What stays here is what makes this engine *this* engine: the slug, the version, 
 protocols its runs may use, the optional events it supplies, and the descriptor
 ``descriptors/engines.json`` ships. No gate, no toolset and no adapter were copied to add it.
 
-**This id replaces ``engine_a.claude_code``, which is retired** (oaf-engines#21, decision of
-14 Dec 2026). Engine A ships one coding CLI in one image and that CLI is now opencode, so the
-retired id resolves to no engine and an agent published against it no longer starts. That is a
-deliberate break and the only one in this change: an earlier design kept both ids and shipped two
-images, and shipping the vendor CLI is what it was written around. ``minimal`` stays the default
-engine, so nothing that did not name a coding engine is affected.
+There is one coding engine. ``minimal`` stays the default engine, so nothing that did not name a
+coding engine runs this one.
 
 **Its runs speak ``openai_chat`` and only that.** The CLI reaches the model through the step gate as
 an OpenAI-compatible provider, so the gate serves it on that protocol's path
-(``/v1/chat/completions``) with that protocol's rules, and the descriptor declares the one protocol
+(``/chat/completions``) with that protocol's rules, and the descriptor declares the one protocol
 a test drives end to end (``tests/engine_a/test_adapter.py``, and the whole M07 suite in
 ``tests/conformance/test_engine_a_conformance.py``). A run routed to a provider speaking anything
 else is ``engine.provider_unsupported`` before the CLI starts.
 
-``can_resume`` is ``false``, for the reason the retired CLI's was: the CLI keeps its session
+``can_resume`` is ``false``: the CLI keeps its session
 under ``HOME``, outside the workspace M10 snapshots, so a fresh box has nothing to continue. A
 waiting run keeps its box (M09 *Waiting*).
 """

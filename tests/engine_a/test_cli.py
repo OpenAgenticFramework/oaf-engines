@@ -84,7 +84,7 @@ def test_the_only_provider_is_the_step_gate_with_the_per_box_token(tmp_path: Pat
     [(provider_id, provider)] = list(config["provider"].items())
     assert provider_id == PROVIDER_ID
     assert provider["npm"] == PROVIDER_PACKAGE
-    assert provider["options"]["baseURL"] == f"{GATE_URL}/v1"
+    assert provider["options"]["baseURL"] == GATE_URL
     assert provider["options"]["apiKey"] == CLI_TOKEN
     assert BROKER_TOKEN not in json.dumps(config)
     # The model the CLI may use is the pinned one, under this provider, and so is the model it
@@ -95,9 +95,9 @@ def test_the_only_provider_is_the_step_gate_with_the_per_box_token(tmp_path: Pat
 
 
 def test_the_base_url_is_the_gates_openai_chat_root(tmp_path: Path) -> None:
-    """The CLI posts ``<baseURL>/chat/completions``, so the base URL carries the ``/v1`` the step
-    gate serves that protocol on (``coding.protocols``). Off by that one segment, every model call
-    is answered 404 by the gate and never reaches the broker."""
+    """The CLI posts ``<baseURL>/chat/completions``, so the base URL is the step gate's own
+    address (``coding.protocols``). Off by one segment, every model call is answered 404 by the
+    gate and never reaches the broker."""
     from oaf_engines.coding.protocols import OPENAI_CHAT
 
     base = _config(tmp_path)["provider"][PROVIDER_ID]["options"]["baseURL"]
@@ -333,7 +333,7 @@ def test_the_image_check_finds_login_state_and_a_clean_home_has_none(tmp_path: P
 
 def test_the_pinned_package_and_version_are_the_ones_the_image_installs() -> None:
     """The constant the adapter names and the version the image installs are one fact in two
-    files; the image's build fails if the installed CLI reports another (``images/engine-opencode``
+    files; the image's build fails if the installed CLI reports another (``images/engine-a``
     checks it, ``tests/test_images.py`` checks the two agree)."""
     assert CLI_PACKAGE == "opencode-ai"
     assert CLI_VERSION.count(".") == 2 and CLI_VERSION[0].isdigit()

@@ -82,7 +82,7 @@ async def test_a_run_reaches_the_broker_route_through_the_gate_and_finishes(tmp_
     # What reached the broker: the route's own address, on the declared protocol's path, with the
     # broker token (swapped in by the gate) and never the CLI's own.
     assert seen and [s["url"] for s in seen] == [
-        f"{BROKER_BASE_URL}/v1/chat/completions" for _ in seen
+        f"{BROKER_BASE_URL}/chat/completions" for _ in seen
     ]
     assert {s["headers"]["x-api-key"] for s in seen} == {BROKER_TOKEN}
     assert key not in json.dumps([s["headers"] for s in seen])

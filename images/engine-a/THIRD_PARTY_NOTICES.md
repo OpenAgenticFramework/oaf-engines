@@ -1,4 +1,4 @@
-# Third-party notices — `oaf-engines-engine-a`
+# Third-party notices: `oaf-engines-opencode`
 
 This image carries one third-party program, **opencode**, and that program statically links
 components under the **LGPL-2** and **LGPL-2.1**. All are recorded here, with the upstream URLs each statement was
@@ -20,7 +20,7 @@ from a package name: each line names where it was read.
 | Upstream notice file | none: the repository has no `NOTICE` (checked at `v1.19.6` and on `dev`) |
 
 The MIT licence permits redistribution with its notice, which is why this image is **public** and
-can be pulled with no credential, unlike `oaf-engines-engine-a` (decision D4).
+can be pulled with no credential.
 
 The binary in this image is the **unmodified** artifact upstream publishes to npm for
 linux/amd64. The baseline build is the one chosen deliberately: it does not require AVX2, so the

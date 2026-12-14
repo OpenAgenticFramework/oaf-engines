@@ -36,11 +36,11 @@ A box image, and the check it runs on itself:
 ```sh
 DOCKER_BUILDKIT=1 docker build -f images/minimal/Dockerfile -t oaf-engines-minimal .
 docker run --rm --read-only oaf-engines-minimal --self-test   # prints: ok
-DOCKER_BUILDKIT=1 docker build -f images/engine-a/Dockerfile -t oaf-engines-engine-a .
-docker run --rm --read-only oaf-engines-engine-a --self-test  # also checks opencode is there and that no login state is in the image
+DOCKER_BUILDKIT=1 docker build -f images/engine-a/Dockerfile -t oaf-engines-opencode .
+docker run --rm --read-only oaf-engines-opencode --self-test  # also checks opencode is there and that no login state is in the image
 ```
 
-`oaf-engines-minimal` and `oaf-engines-engine-a` are both **public**: they can be pulled with no
+`oaf-engines-minimal` and `oaf-engines-opencode` are both **public**: they can be pulled with no
 credential. Engine A's image ships `/opt/oaf/THIRD_PARTY_NOTICES.md` for the MIT and LGPL-2
 components in it.
 

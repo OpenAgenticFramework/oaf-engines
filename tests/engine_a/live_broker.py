@@ -23,7 +23,7 @@ _HOP = {"host", "content-length", "connection", "x-api-key", "authorization", "a
 def main() -> None:
     token = sys.argv[1]
     key = os.environ["OAF_LIVE_KEY"]
-    upstream = urlsplit(os.environ.get("OAF_LIVE_UPSTREAM", "https://api.anthropic.com"))
+    upstream = urlsplit(os.environ.get("OAF_LIVE_UPSTREAM", "https://api.openai.com/v1"))
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -40,14 +40,14 @@ def main() -> None:
                 return
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
-            headers["x-api-key"] = key
+            headers["Authorization"] = f"Bearer {key}"
             conn_class = (
                 http.client.HTTPSConnection
                 if upstream.scheme == "https"
                 else http.client.HTTPConnection
             )
             conn = conn_class(upstream.netloc, timeout=600)
-            # The upstream's own path is kept (OpenRouter's Anthropic route is under /api).
+            # The provider's own path comes first, as the platform's broker does it.
             path = upstream.path.rstrip("/") + self.path[len(prefix) :]
             conn.request("POST", path, body=body, headers=headers)
             answer = conn.getresponse()

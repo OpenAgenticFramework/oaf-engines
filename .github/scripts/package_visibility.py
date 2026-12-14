@@ -10,7 +10,7 @@ the workflow's ``GITHUB_TOKEN`` (the job has ``packages: write``, which includes
 answer                  verdict
 ======================  ======================================================================
 200, ``private``        push (``internal`` too: visible only inside the organisation)
-200, ``public``         **refuse**: the image would be published (decision D4 for engine A)
+200, ``public``         **refuse**: the image would be published
 404                     push: the package does not exist yet. A package first pushed by this
                         repository's workflow is created **private by default**: it inherits
                         the visibility of this private repository. The after-push check (an
@@ -54,7 +54,8 @@ def verdict_public(status: int | None, body: Any) -> tuple[bool, str]:
     The owner made ``oaf-engines-minimal`` public on 7 Dec 2026: it bundles no third-party
     program. Pushing to it is allowed only while it IS public, so a package that went private
     again by accident, or an answer that cannot be read, stops the job just as loudly as the
-    private check does. Engine A is never run with ``--public`` (decision D4).
+    private check does. ``oaf-engines-opencode`` is published too: what it bundles may be
+    redistributed.
     """
     if status == 200 and isinstance(body, dict):
         visibility = body.get("visibility")
