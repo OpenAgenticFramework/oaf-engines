@@ -62,22 +62,26 @@ def test_the_probe_sees_the_heavy_tree_where_it_is_imported() -> None:
     assert {"oaf_kernel.contracts.m07_engines", "pydantic", "oaf_engines.minimal"} <= loaded
 
 
-def test_the_worker_imports_engine_a_only_for_a_run_that_pins_it() -> None:
+def test_the_worker_imports_a_coding_engine_only_for_a_run_that_pins_one() -> None:
+    """The coding engine costs its own import, so it is not imported for a minimal run. The control
+    lists the engines, which imports it — without that half the first two assertions would also
+    hold for an engine that does not exist at all."""
+    coding = ("oaf_engines.engine_a",)
     loaded = _imported_after("import oaf_engines.harness.main")
-    assert "oaf_engines.engine_a" not in loaded
+    assert not loaded & set(coding)
     picked = _imported_after(
         "from oaf_engines.harness.main import ENGINES\n"
         "from oaf_engines.minimal.engine import ENGINE_ID\n"
         "assert ENGINES.get(ENGINE_ID) is not None"
     )
-    assert "oaf_engines.engine_a" not in picked
+    assert not picked & set(coding)
     control = _imported_after(
         "from oaf_engines.harness.main import ENGINES\nassert len(list(ENGINES)) == 2"
     )
-    assert "oaf_engines.engine_a" in control
+    assert set(coding) <= control
 
 
-def test_engines_still_answers_both_ids() -> None:
+def test_engines_answers_every_id_this_release_has() -> None:
     from oaf_engines.engine_a import ENGINE_ID as ENGINE_A_ID
     from oaf_engines.engine_a import EngineA
     from oaf_engines.minimal import MinimalEngine
@@ -87,7 +91,14 @@ def test_engines_still_answers_both_ids() -> None:
     assert engines.get(ENGINE_ID) is MinimalEngine
     assert engines.get(ENGINE_A_ID) is EngineA
     assert engines.get("no-such-engine") is None
-    assert dict(engines) == {ENGINE_ID: MinimalEngine, ENGINE_A_ID: EngineA}
+    # The retired id answers nothing, which is what makes the swap a swap rather than an addition
+    # (oaf-engines#21). A registry that still answered it would hand M09 an engine whose image no
+    # longer carries that CLI.
+    assert engines.get("engine_a.claude_code") is None
+    assert dict(engines) == {
+        ENGINE_ID: MinimalEngine,
+        ENGINE_A_ID: EngineA,
+    }
 
 
 def test_the_harness_package_still_exports_its_names() -> None:

@@ -3,6 +3,14 @@
 
 """P3-6a, M07 open question 1, part two: which optional events can engine A supply?
 
+**A dated record, kept as it was run.** This measured engine A on 2026-11-18, when engine A ran the
+vendor CLI; its results are ``measurements/results/2026-11-18.txt``. Engine A ships **opencode**
+since 14 Dec 2026 (oaf-engines#21), so the CLI, the arguments and the ``stream-json`` output this
+file describes are the retired one's and running it now would measure a different CLI under this
+heading. The answers it established still hold -- they are properties of a coding-CLI run rather
+than of either CLI, which is what
+``tests/conformance/test_engine_a_conformance.py`` re-measures through the shared half.
+
 Run with the pinned CLI on ``PATH`` and no key. The whole engine runs (``EngineA``):
 the real CLI with its real arguments, the real step gate, the real stdio tool server and toolset,
 against a stub provider route that plays an agent which reports progress through the toolset,

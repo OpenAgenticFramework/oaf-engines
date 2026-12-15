@@ -66,13 +66,18 @@ class ModelTurn:
 
 @dataclass(frozen=True)
 class Result:
-    """The CLI's last line: ``ok`` when it finished the task, with its final text."""
+    """The CLI's last line: ``ok`` when it finished the task, with its final text.
+
+    ``closing`` is false for a CLI that prints no closing line and reports its latest text instead.
+    Such a text is the answer only if the process then exits cleanly: the base fails a run whose
+    CLI stopped with another exit code after it."""
 
     ok: bool
     text: str
     subtype: str
     usage: dict[str, Any] | None
     session_id: str | None
+    closing: bool = True
 
 
 StreamItem = Init | Log | ModelTurn | Result

@@ -48,6 +48,7 @@ __all__ = [
     "CliInvocation",
     "CliLauncher",
     "CliProcess",
+    "CliRefused",
     "CliSession",
     "CodingCli",
     "launch",
@@ -62,6 +63,10 @@ _STDERR_TAIL = 4096
 _KILL_GRACE_S = 5.0
 #: The longest stdout line read from the CLI.
 _LINE_LIMIT = 16 * 1024 * 1024
+
+
+class CliRefused(Exception):
+    """A CLI that must not be started in this workspace, and why, in words for the run's error."""
 
 
 @dataclass(frozen=True)
@@ -131,7 +136,8 @@ class CodingCli(Protocol):
 
     def invocation(self, session: CliSession, *, stdin: str, resume: bool) -> CliInvocation:
         """One start of the CLI. ``resume`` continues the session rather than starting it (the
-        structured repair turn is a second start of the same session)."""
+        structured repair turn is a second start of the same session). Raises ``CliRefused`` when
+        this CLI must not be started in this workspace."""
         ...
 
     def mapper(self) -> StreamSource:

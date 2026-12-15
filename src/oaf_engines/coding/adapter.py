@@ -94,7 +94,7 @@ from oaf_kernel.providers import ToolCallPart
 from oaf_kernel.providers.structured import schema_errors
 from pydantic import SecretStr
 
-from oaf_engines.coding.cli import CliInvocation, CliProcess, CliSession, CodingCli
+from oaf_engines.coding.cli import CliInvocation, CliProcess, CliRefused, CliSession, CodingCli
 from oaf_engines.coding.gate import GateCall, ModelGate
 from oaf_engines.coding.protocols import GATE_PROTOCOLS, GateProtocol
 from oaf_engines.coding.stream import Init, Log, Result
@@ -380,6 +380,8 @@ class CodingCliEngine(MinimalEngine):
             return Finished(
                 output=self._masked(output), files=tuple(self.files), usage_known=usage is not None
             )
+        except CliRefused as refused_start:
+            return await self._fail(sink, "engine.setting_unsupported", str(refused_start))
         finally:
             if self._process is not None:
                 await self._process.kill()
@@ -465,6 +467,16 @@ class CodingCliEngine(MinimalEngine):
                 "engine.llm_error",
                 "the coding agent asked for a model other than the pinned one; it was refused",
             )
+        if gate.refused_answers:
+            # As for a model switch: the gate refused the call and the CLI was told, and a CLI that
+            # asks one call for several answers will ask again, so the run ends here rather than
+            # looping on a refusal the step budget cannot count.
+            return await self._fail(
+                sink,
+                "engine.llm_error",
+                "the coding agent asked one model call for a number of answers other than one; "
+                "it was refused",
+            )
         if run.result is None:
             if run.stderr_tail.strip():
                 await self._log(sink, "coding agent stderr: " + run.stderr_tail.strip()[-2000:])
@@ -472,6 +484,16 @@ class CodingCliEngine(MinimalEngine):
                 sink,
                 "engine.cli_exited",
                 f"the coding agent stopped (exit {run.exit_code}) without a result",
+            )
+        if run.result.ok and not run.result.closing and run.exit_code != 0:
+            # The CLI's latest text, and then a process that did not end by itself: killed, out of
+            # memory or crashed. What it said on the way is not the run's answer.
+            if run.stderr_tail.strip():
+                await self._log(sink, "coding agent stderr: " + run.stderr_tail.strip()[-2000:])
+            return await self._fail(
+                sink,
+                "engine.cli_exited",
+                f"the coding agent stopped (exit {run.exit_code}) before it finished",
             )
         if not run.result.ok:
             failed = [call for call in gate.calls if not call.ok]
@@ -536,10 +558,12 @@ class CodingCliEngine(MinimalEngine):
             if self._process is not None:
                 await self._process.kill()
             return
-        state = init.tool_servers.get(SERVER_NAME, "missing")
-        await self._log(
-            sink, f"the coding agent started: model {init.model}, platform toolset {state}"
-        )
+        # Both fields are what the CLI *said*, and a CLI whose stream names neither must not read
+        # as one that named something wrong: "missing" is the CLI reporting tool servers without
+        # this one, and an empty report is a CLI that reports none at all.
+        model = init.model if init.model is not None else "unreported"
+        state = init.tool_servers.get(SERVER_NAME, "missing" if init.tool_servers else "unreported")
+        await self._log(sink, f"the coding agent started: model {model}, platform toolset {state}")
 
     # --- the toolset ----------------------------------------------------------------------------
 

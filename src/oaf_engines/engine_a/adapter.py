@@ -1,30 +1,38 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""``EngineA``: the first coding-agent CLI of design 6.6, run in the box and pointed at the broker.
+"""``EngineA``: the open coding engine of design 6.6, in the box and pointed at the broker.
 
-**This module is the thin half.** Everything a coding-CLI engine does that is not about *this* CLI
-lives in ``oaf_engines.coding`` — the step gate, the platform toolset, the toolset's stdio server
-and the adapter itself (``coding.adapter.CodingCliEngine``, whose docstring is the one that
-describes a run). What is particular to this CLI is in two modules, and nothing else:
+**This module is the thin half, and the point of the exercise.** Everything a coding-CLI engine
+does that is not about *this* CLI lives in ``oaf_engines.coding`` — the step gate, the platform
+toolset, the toolset's stdio server and the adapter itself
+(``coding.adapter.CodingCliEngine``, whose docstring is the one that describes a run). What is
+particular to this CLI is in two modules, and nothing else:
 
 ======================  ======================================================================
-``engine_a.cli``        the command, its arguments and settings, the login settings it must
-                        never see, its tool-server file, and where it must say its key came
-                        from (``ClaudeCodeCli`` is the object the base engine is given)
-``engine_a.stream_map`` its ``stream-json`` lines as the base's stream items
+``engine_a.cli``        the command, its arguments, the one configuration document it is given
+                        (``OPENCODE_CONFIG_CONTENT``), the login state it must never see, and
+                        its tool server (``OpencodeCli`` is the object the base engine is given)
+``engine_a.stream_map`` its ``--format json`` lines as the base's stream items
 ======================  ======================================================================
 
 What stays here is what makes this engine *this* engine: the slug, the version, the provider
-protocols its runs may use, the optional events P3-6a measured it supplying, and the descriptor
-``descriptors/engines.json`` ships. A second coding CLI is a module pair like the two above and a
-class like this one; it copies no gate, no toolset and no adapter.
+protocols its runs may use, the optional events it supplies, and the descriptor
+``descriptors/engines.json`` ships. No gate, no toolset and no adapter were copied to add it.
 
-**Measured by P3-6a** (M07 OQ 1, ``measurements/``). The descriptor declares the optional events the
-engine supplies (``SUPPLIED_OPTIONAL_EVENTS``) and ``can_resume: false``: the CLI keeps its session
-under ``HOME``, outside the workspace M10 snapshots, so a fresh box has nothing to continue, and
-the CLI does not refuse a damaged or edited transcript, so carrying one would need a check the
-engine holds outside the box. A waiting run keeps its box (M09 *Waiting*).
+There is one coding engine. ``minimal`` stays the default engine, so nothing that did not name a
+coding engine runs this one.
+
+**Its runs speak ``openai_chat`` and only that.** The CLI reaches the model through the step gate as
+an OpenAI-compatible provider, so the gate serves it on that protocol's path
+(``/chat/completions``) with that protocol's rules, and the descriptor declares the one protocol
+a test drives end to end (``tests/engine_a/test_adapter.py``, and the whole M07 suite in
+``tests/conformance/test_engine_a_conformance.py``). A run routed to a provider speaking anything
+else is ``engine.provider_unsupported`` before the CLI starts.
+
+``can_resume`` is ``false``: the CLI keeps its session
+under ``HOME``, outside the workspace M10 snapshots, so a fresh box has nothing to continue. A
+waiting run keeps its box (M09 *Waiting*).
 """
 
 import sys
@@ -44,7 +52,7 @@ from oaf_engines.coding.adapter import (
 )
 from oaf_engines.coding.cli import CliLauncher
 from oaf_engines.coding.toolset import PlatformFactory, box_platform
-from oaf_engines.engine_a.cli import EXPECTED_KEY_SOURCE, ClaudeCodeCli, launch
+from oaf_engines.engine_a.cli import EXPECTED_KEY_SOURCE, OpencodeCli, launch
 from oaf_engines.minimal.engine import IMAGE_DIGEST_UNSET
 
 __all__ = [
@@ -57,23 +65,24 @@ __all__ = [
     "EngineA",
 ]
 
-#: The slug of the first CLI of design 6.6, fixed here (M07 section 1: ``engine_a.<cli>``).
-ENGINE_ID = "engine_a.claude_code"
+#: The slug of the first open coding CLI of design 6.6 (M07 section 1: ``engine_a.<cli>``).
+ENGINE_ID = "engine_a.opencode"
 ENGINE_VERSION = "0.1.0"
 
-#: Provider API keys over the provider's own protocol. The step gate can serve more than one
-#: protocol (``coding.protocols``), but this CLI speaks the Anthropic one and is pinned to it:
-#: Bedrock is an API credential too, but the broker cannot sign SigV4 until P3-5e (ruling S0-6,
-#: the same reason the minimal engine leaves it out); Vertex has no injection kind (phase 3
-#: Gaps 6). A run on either is refused with ``engine.provider_unsupported`` at publish and again
-#: in the adapter.
-SUPPORTED_PROTOCOLS: frozenset[ProviderProtocol] = frozenset({"anthropic_messages"})
+#: Provider API keys over the OpenAI chat protocol, which is what this CLI speaks to the gate as an
+#: OpenAI-compatible provider, and the only protocol a test exercises for it (oaf-engines#21). The
+#: gate can serve more than one (``coding.protocols``); declaring one the engine's own runs never
+#: drive would let an agent publish onto it and fail in a box instead of at publish.
+SUPPORTED_PROTOCOLS: frozenset[ProviderProtocol] = frozenset({"openai_chat"})
 
-#: What the engine supplies, measured by P3-6a (M07 OQ 1; ``measurements/engine_a_events.py``):
+#: What the engine supplies. All four come from the CLI-agnostic half, and all four are driven in
+#: one run of **this** engine, by ``test_this_engine_supplies_every_optional_event_its_descriptor``
+#: ``_declares`` in ``tests/conformance/test_engine_a_conformance.py``:
 #: ``run.llm_call.completed`` for every model call whose answer passed through the step gate,
 #: ``run.progress.reported`` from the toolset's ``report_progress``, and ``run.tool_call.*`` for the
-#: agent's pinned tools, which run through the toolset. The CLI's own tools (shell, file edits)
-#: have no platform tool id or schema version, which those events carry, so they stay log lines.
+#: agent's pinned tools, which run through the toolset into M09's ledger. The CLI's own tools
+#: (shell, file edits) have no platform tool id or schema version, which those events carry, so
+#: they stay log lines.
 SUPPLIED_OPTIONAL_EVENTS: frozenset[str] = frozenset(
     {
         "run.llm_call.completed",
@@ -85,14 +94,14 @@ SUPPLIED_OPTIONAL_EVENTS: frozenset[str] = frozenset(
 
 
 def _new_workdir() -> Path:
-    """This engine's scratch directory, named after it: the phase 3 exit test and the live test
-    look for ``/tmp/oaf-engine-a-*``."""
-    return new_workdir("oaf-engine-a-")
+    """This engine's scratch directory, named after it, so a box holding one of each engine's
+    leftovers says which is which."""
+    return new_workdir("oaf-opencode-")
 
 
 class EngineA(CodingCliEngine):
-    """M07's ``Engine`` for the first coding CLI: ``CodingCliEngine`` with this CLI's half of the
-    seam (``ClaudeCodeCli``) and this engine's descriptor. See the module docstring."""
+    """M07's ``Engine`` for opencode: ``CodingCliEngine`` with this CLI's half of the seam
+    (``OpencodeCli``) and this engine's descriptor. See the module docstring."""
 
     def __init__(
         self,
@@ -107,7 +116,7 @@ class EngineA(CodingCliEngine):
         **minimal: Any,
     ) -> None:
         super().__init__(
-            cli=ClaudeCodeCli(launcher=launcher, python=python),
+            cli=OpencodeCli(launcher=launcher, python=python),
             descriptor=descriptor or self.default_descriptor(),
             platform_factory=platform_factory,
             gate_transport=gate_transport,
@@ -127,9 +136,9 @@ class EngineA(CodingCliEngine):
         optional_events: frozenset[str] | None = None,
         can_resume: bool = False,
     ) -> EngineDescriptor:
-        """What ``descriptors/engines.json`` ships for ``engine_a.claude_code@0.1.0``: the optional
-        events and ``can_resume: false`` as P3-6a measured them (module docstring); a workspace and
-        no git checkout (git workspaces are phase 6); no agent settings."""
+        """What ``descriptors/engines.json`` ships for ``engine_a.opencode@0.1.0``: the four
+        optional events the engine supplies and ``can_resume: false`` (module docstring); a
+        workspace and no git checkout (git workspaces are phase 6); no agent settings."""
         return EngineDescriptor(
             engine_id=ENGINE_ID,
             version=version,

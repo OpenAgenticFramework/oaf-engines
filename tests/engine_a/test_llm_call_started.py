@@ -21,7 +21,7 @@ from oaf_kernel.fakes.m07_engines import FakeInputSource
 
 from oaf_engines.harness.record import read_markers
 from tests.engine_a.conftest import build_engine, engine_a_spec
-from tests.engine_a.fake_cli import FakeCli, Finish, Model
+from tests.engine_a.fake_cli import FakeCli, Model, Say
 from tests.fixtures import MODEL_NAME, PROVIDER
 from tests.minimal.conftest import RecordingSink
 
@@ -45,7 +45,7 @@ async def test_each_model_call_through_the_gate_is_announced_first_with_the_pinn
     payloads naming the pinned provider and model, steps 1..3; and the count a resumed box reads
     back is three."""
     spec = engine_a_spec(tmp_path)
-    cli = FakeCli([Model(), Model(), Model(fails=True), Finish("done")])
+    cli = FakeCli([Model(), Model(), Model(fails=True), Say("done")])
     outcome, sink, calls = await _run(cli, spec)
     assert outcome.outcome == "failed", outcome  # type: ignore[attr-defined]
     started = _started(sink)
@@ -63,11 +63,11 @@ async def test_a_call_refused_by_the_gate_is_never_announced(tmp_path: Path) -> 
     """Another model than the pinned one is refused before a step is taken: no event; and the call
     past ``max_steps`` is not sent, so the events stop at the limit."""
     spec = engine_a_spec(tmp_path)
-    outcome, sink, _ = await _run(FakeCli([Model(model="another-model"), Finish("x")]), spec)
+    outcome, sink, _ = await _run(FakeCli([Model(model="another-model"), Say("x")]), spec)
     assert outcome.outcome == "failed"  # type: ignore[attr-defined]
     assert _started(sink) == []
 
     spec = spec.model_copy(update={"limits": spec.limits.model_copy(update={"max_steps": 2})})
-    outcome, sink, _ = await _run(FakeCli([Model(), Model(), Model(), Finish("x")]), spec)
+    outcome, sink, _ = await _run(FakeCli([Model(), Model(), Model(), Say("x")]), spec)
     assert outcome == LimitReached(limit="max_steps")
     assert [p["step"] for p in _started(sink)] == [1, 2]

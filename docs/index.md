@@ -13,7 +13,10 @@ nav_order: 1
 - **The minimal engine** (phase 3). The platform's own agent loop over any configured model provider, with memory, knowledge, child agents, model fallback and long-lived input. The meta assistant runs on it.
 - **Engine A** (phase 3, extended in phase 6). An adapter that runs the first coding-agent command-line tool, pointed at the credential broker, with a platform toolset. Phase 6 adds git workspaces, platform-run verification and a safe push.
 - **Engine descriptors** (phase 3). A static, versioned data file per release: id, version, image digest, optional events, whether the engine can resume, supported settings and provider protocols.
-- **Two box images** (phase 3), `minimal` and `engine-a`, pushed by digest.
+- **Engine A, an *open* coding engine** (phase 3). It ships opencode on the CLI-agnostic
+  half. opencode is MIT, so engine A's image is public and anyone who installs the platform
+  can run it with their own provider key.
+- **Two box images** (phase 3), `minimal` and `engine-a`, pushed by digest. Both are public.
 - **The assistant's workflow tools** (phase 4).
 
 ## Where it sits

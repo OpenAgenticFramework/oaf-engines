@@ -12,13 +12,16 @@ call past ``max_steps``, no model but the pinned one, the broker's max-spend ref
 * **which query parameters** the CLI may send with it (Anthropic marks beta requests
   ``?beta=true``);
 * **where the body names the model**, which is what the no-silent-switch rule reads;
+* **where the body asks for several answers in one call**, which is what the one-answer-per-step
+  rule reads (OpenAI's ``n``; the Anthropic messages API has no such parameter, so it names none);
 * **where the answer keeps its token counts** — in a stream event and in a whole answer — and what
   each provider calls them (``UsageNames``).
 
-A ``GateProtocol`` is those five answers and nothing else, so adding a protocol adds data, not a
+A ``GateProtocol`` is those answers and nothing else, so adding a protocol adds data, not a
 branch in the gate. ``GATE_PROTOCOLS`` maps M04's protocol name to one, and an engine's descriptor
 decides which of them its runs may use: the gate serving a protocol is not the same as an engine
-declaring it (``engine_a.adapter`` declares ``anthropic_messages`` only).
+declaring it. Each per-CLI engine declares the one its own CLI speaks, and a run on any other
+protocol is refused before that CLI starts.
 
 **Not here yet:** ``bedrock_converse`` (the broker cannot sign SigV4 until P3-5e, ruling S0-6) and
 ``gemini``, whose request names the model in the path rather than in the body, so it needs a path
@@ -55,6 +58,11 @@ class GateProtocol:
     allowed_query: frozenset[str]
     #: Where the request body names the model.
     model_field: tuple[str, ...]
+    #: Where the request body asks for several answers to one call, or ``None`` when the protocol's
+    #: API has no such parameter. A call asking for anything but one answer is refused
+    #: (``ModelGate._answers_allowed``): the gate takes one step per call, so a call generating
+    #: five answers would be five answers for one step.
+    answers_field: tuple[str, ...] | None
     #: What this provider calls each token count.
     usage_names: UsageNames
     #: Where a streamed event keeps its usage object, by the event's ``type`` field. ``None`` as a
@@ -72,6 +80,15 @@ class GateProtocol:
         """The model this request names, as the body gives it (any type: the gate compares it with
         the pinned name and refuses anything else, including ``None``)."""
         return _at(body, self.model_field)
+
+    def answers_asked(self, body: Any) -> Any:
+        """How many answers this request asked for, as the body gives it (any type: the gate
+        refuses anything that is not exactly one). ``None`` means it asked for no particular
+        number — the field is absent, or this protocol has no such field at all, in which case
+        nothing is read from the body and a field of that name means nothing here."""
+        if self.answers_field is None:
+            return None
+        return _at(body, self.answers_field)
 
     def usage_of(self, raw: Any) -> dict[str, Any] | None:
         """``raw`` as M07's ``Usage`` fields, or ``None`` when it carries none."""
@@ -116,6 +133,8 @@ ANTHROPIC_MESSAGES = GateProtocol(
     free_paths=frozenset({"/v1/messages/count_tokens"}),
     allowed_query=frozenset({"beta"}),
     model_field=("model",),
+    # The messages API has no "give me several answers" parameter, so there is none to read.
+    answers_field=None,
     usage_names=UsageNames(
         input_tokens=("input_tokens",),
         output_tokens=("output_tokens",),
@@ -125,15 +144,19 @@ ANTHROPIC_MESSAGES = GateProtocol(
     answer_usage_at=("usage",),
 )
 
-#: The OpenAI chat-completions API: ``POST /v1/chat/completions``. There is no token-counting path,
+#: The OpenAI chat-completions API: ``POST /chat/completions``, with no ``/v1``: a provider's
+#: address for this protocol already ends in it, and the broker adds this path after that address.
+#: There is no token-counting path,
 #: so every forwarded request is a model call and takes a step. A streamed answer carries its
 #: counts on a chunk of its own (``stream_options.include_usage``), with no event type to key on.
 OPENAI_CHAT = GateProtocol(
     name="openai_chat",
-    call_path="/v1/chat/completions",
+    call_path="/chat/completions",
     free_paths=frozenset(),
     allowed_query=frozenset(),
     model_field=("model",),
+    # ``n`` asks the provider for several answers to one request, billed and generated per answer.
+    answers_field=("n",),
     usage_names=UsageNames(
         input_tokens=("prompt_tokens",),
         output_tokens=("completion_tokens",),

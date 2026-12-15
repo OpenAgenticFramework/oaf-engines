@@ -43,7 +43,7 @@ jobs:
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker" >> "$GITHUB_ENV"
           DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version
 
-      # The private GHCR of this organisation and nowhere else (repo rule "Never").
+      # This organisation's GHCR and nowhere else (repo rule "Never").
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v3
         with:
           registry: ghcr.io
@@ -85,12 +85,8 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "pushed $image@$digest"
 
-      # Private means private: an image a client can pull with no credential is a published
-      # image. Asked anonymously, the registry must refuse (401/403) or not know it (404); a 200
-      # fails the job, and so does any other answer, because "could not look" is not "private".
       # oaf-engines-minimal is published on purpose (it bundles no third-party program), so an
       # anonymous client must be able to pull it: a 200 is required, and any other answer fails.
-      # Engine A's job below keeps the opposite check: it must never be anonymously readable.
       - name: the pushed image is anonymously readable
         run: |
           set -euo pipefail
@@ -177,7 +173,6 @@ jobs:
 
       # oaf-engines-minimal is published on purpose (it bundles no third-party program), so an
       # anonymous client must be able to pull it: a 200 is required, and any other answer fails.
-      # Engine A's job below keeps the opposite check: it must never be anonymously readable.
       - name: the pushed image is anonymously readable
         run: |
           set -euo pipefail
@@ -195,6 +190,11 @@ jobs:
       - if: always()
         run: docker image rm -f ghcr.io/openagenticframework/oaf-engines-minimal:ingestion-${GITHUB_SHA} || true
 
+  # Engine A's box image. **Public**: it ships opencode, which is MIT, and carries the notices its
+  # licences ask for (images/engine-a/THIRD_PARTY_NOTICES.md).
+  #
+  # The package must be public before the first push, and only the owner can make it so. Until then
+  # the check below stops this job, and no descriptor is published.
   engine-a:
     name: images/engine-a
     runs-on: ubuntu-latest
@@ -218,28 +218,25 @@ jobs:
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker" >> "$GITHUB_ENV"
           DOCKER_CONFIG="$RUNNER_TEMP/docker" docker buildx version
 
-      # The private GHCR of this organisation and nowhere else. Decision D4: the coding CLI's
-      # licence is not reviewed, so this image is never published anywhere public.
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Before anything is pushed: the package must be private, or not exist yet (a first push
-      # from this private repository creates it private by default). Public, or a query that
-      # fails, stops the job here (.github/scripts/package_visibility.py). The anonymous-pull check
-      # after the push stays as the second look.
-      - name: the package is private before the push
+      # Before anything is pushed: oaf-engines-opencode is published, so its package must be
+      # public. Private, missing, or a query that fails stops the job here. The anonymous-pull
+      # check after the push stays as the second look.
+      - name: the package is public before the push
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 -I .github/scripts/package_visibility.py oaf-engines-engine-a
+        run: python3 -I .github/scripts/package_visibility.py --public oaf-engines-opencode
 
       - name: build and push by digest
         id: push
         run: |
           set -euo pipefail
-          image=ghcr.io/openagenticframework/oaf-engines-engine-a
+          image=ghcr.io/openagenticframework/oaf-engines-opencode
           DOCKER_BUILDKIT=1 docker build \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
@@ -248,6 +245,14 @@ jobs:
             -t "$image:${GITHUB_SHA}" .
           out=$(docker run --rm --read-only "$image:${GITHUB_SHA}" --self-test)
           test "$out" = "ok" || { echo "--self-test said: $out"; exit 1; }
+          # The notice the MIT and LGPL-2 licences require is in the image, not only in the
+          # repository: a published image is what a recipient receives.
+          notice=$(docker run --rm --read-only --entrypoint cat "$image:${GITHUB_SHA}" \
+            /opt/oaf/THIRD_PARTY_NOTICES.md | head -c 200)
+          case "$notice" in
+            *"Third-party notices"*) echo "the third-party notice is in the image" ;;
+            *) echo "the image carries no third-party notice"; exit 1 ;;
+          esac
           # The commit this image was built from, asked of the image before it is pushed: glue's
           # propose_release.py takes release.yaml's `commit` from this label and refuses an image
           # without it, so an unlabelled digest is one no release can pin.
@@ -259,30 +264,32 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "pushed $image@$digest"
 
-      - name: the pushed image is not anonymously readable
+      # Published on purpose (oaf-engines#21: the image is public and can be pulled with no
+      # credentials), so an anonymous client must be able to pull this digest: a 200 is required,
+      # and any other answer fails the job, because "could not look" is not "public".
+      - name: the pushed image is anonymously readable
         run: |
           set -euo pipefail
-          path=openagenticframework/oaf-engines-engine-a
+          path=openagenticframework/oaf-engines-opencode
           token=$(curl -s "https://ghcr.io/token?scope=repository:${path}:pull" \
             | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' || true)
           code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token}" \
             -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
             "https://ghcr.io/v2/${path}/manifests/${{ steps.push.outputs.digest }}")
           case "$code" in
-            401|403|404) echo "anonymous pull refused ($code): private" ;;
-            200) echo "the image is publicly readable"; exit 1 ;;
-            *) echo "could not tell whether the image is private (HTTP $code)"; exit 1 ;;
+            200) echo "anonymous pull allowed: public, as decided" ;;
+            *) echo "an anonymous pull of a published image was refused (HTTP $code)"; exit 1 ;;
           esac
 
       - if: always()
-        run: docker image rm -f ghcr.io/openagenticframework/oaf-engines-engine-a:${GITHUB_SHA} || true
+        run: docker image rm -f ghcr.io/openagenticframework/oaf-engines-opencode:${GITHUB_SHA} || true
 
   # The descriptor M09 starts a box from carries each image's digest (M07 section 1). It is written
   # here, into an artifact, and not committed: a digest exists only after its push, and a workflow
   # that pushed a commit back to main would race every other job on it. The release (ADR 0021's
   # manifest) is what collects this file.
   descriptor:
-    name: engines.json with both digests
+    name: engines.json with every digest
     needs: [minimal, engine-a]
     runs-on: ubuntu-latest
     steps:
@@ -291,9 +298,13 @@ jobs:
       - name: write the digests into the descriptor
         run: |
           set -euo pipefail
-          python3 -I - "${{ needs.minimal.outputs.digest }}" "${{ needs.engine-a.outputs.digest }}" <<'PY'
+          python3 -I - "${{ needs.minimal.outputs.digest }}" \
+            "${{ needs.engine-a.outputs.digest }}" <<'PY'
           import json, sys, pathlib
-          digests = {"minimal": sys.argv[1], "engine_a.claude_code": sys.argv[2]}
+          digests = {
+              "minimal": sys.argv[1],
+              "engine_a.opencode": sys.argv[2],
+          }
           for engine_id, digest in digests.items():
               assert digest.startswith("sha256:"), (engine_id, digest)
           path = pathlib.Path("src/oaf_engines/descriptors/engines.json")

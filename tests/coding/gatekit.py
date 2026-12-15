@@ -19,7 +19,7 @@ from pydantic import SecretStr
 from oaf_engines.coding.gate import ModelGate
 from oaf_engines.coding.protocols import ANTHROPIC_MESSAGES, GateProtocol
 from oaf_engines.minimal.limits import StepBudget
-from tests.engine_a.fake_cli import mock_provider
+from tests.coding.provider import mock_provider
 
 MODEL = "fixture-engine-chat"
 UPSTREAM = "http://broker.test:8080/c/r-provider"

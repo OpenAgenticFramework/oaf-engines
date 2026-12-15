@@ -1,38 +1,42 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""``M07EngineSuite`` against ``EngineA``, with a recorded CLI output stream in place of the CLI.
+"""``M07EngineSuite`` against ``EngineA``, with a recorded CLI output stream in place of
+opencode.
 
-The harness is the minimal engine's (``MinimalEngineHarness``): a real ``FakeOrchestrator`` per run,
-the kernel's ``FakeBox`` as the engine's M09 client, M05's ``FakeToolRunner`` for the pinned tools.
-What changes is what drives the engine. A plan becomes a **script for the fake CLI**
-(``tests.engine_a.fake_cli``) — the stream the real CLI writes, interleaved with the calls it makes:
+**Why a second coding engine runs the whole suite rather than a few tests of its own.** The claim
+behind oaf-engines#21 is that a coding engine is the shared half plus two modules, so the second
+one answers M07's contract without a gate, a toolset or an adapter of its own. That claim is
+exactly what this suite measures, and it is the only thing that measures it: a file of hand-picked
+tests would pass on the engine's good behaviour in the cases its author thought of.
 
-=====================================  ==========================================================
-plan step                              what the CLI does
-=====================================  ==========================================================
-``PlanLog(line)``                      an assistant text line
+The harness is the first coding engine's, one level up: a real ``FakeOrchestrator`` per run, the
+kernel's ``FakeBox`` as the engine's M09 client, M05's ``FakeToolRunner`` for the pinned tools. What
+changes is the **stream** — a plan becomes a script for ``tests.engine_a.fake_cli``, which prints
+what opencode prints:
+
+=======================================  =======================================================
+plan step                                what the CLI does
+=======================================  =======================================================
+``PlanLog(line)``                        a finished text part
 ``PlanReport("run.progress.reported")``  calls the toolset's ``report_progress``
-``PlanCallTool(tool_id)``              a model call, then calls that pinned tool through the toolset
-``PlanCallModel()``                    a model call (``fails``: the provider route answers 500;
-                                       ``spend_refused``: the broker's max-spend refusal)
-``PlanFinish(output, tokens)``         a model call, then a result holding the output as JSON
-``PlanFail("engine.llm_error")``       a model call the provider route fails
-``PlanFail("engine.output_invalid")``  a model call and an answer that is not JSON, again after
-                                       the repair turn
-``PlanHitLimit("max_steps")``          model calls until the step gate refuses one
-=====================================  ==========================================================
+``PlanCallTool(tool_id)``                a model call, then that pinned tool through the toolset
+``PlanCallModel()``                      a model call (``fails``: the provider route answers 500;
+                                         ``spend_refused``: the broker's max-spend refusal)
+``PlanFinish(output, tokens)``           a model call reporting those counts, then the answer as
+                                         the last text part — this CLI prints no closing line
+``PlanFail("engine.llm_error")``         a model call the provider route fails
+``PlanFail("engine.output_invalid")``    an answer that is not JSON, again after the repair turn
+``PlanHitLimit("max_steps")``            model calls until the step gate refuses one
+=======================================  =======================================================
 
-Every model call goes through the engine's real step gate to a mock provider route, and every tool
-call through the engine's real toolset socket. The suite's provider protocol is ``openai_chat``, so
-this file is also where the engine is measured end to end on a protocol that is not the pinned
-CLI's own (``coding.protocols``); the unit tests of each protocol are in ``tests/coding``.
+Every model call goes through the engine's real step gate — on ``openai_chat``, which is the
+protocol this engine declares and the suite's own — to a mock provider route, and every tool call
+through the engine's real toolset socket.
 
-Each spec carries a workspace and the output schema ``{"type": "object"}``: engine A's answer is
-the CLI's text, and the schema is how a plan can make that answer invalid.
-
-Ten names are deselected (``ENGINE_A_DEFERRED`` in ``conftest.py``), each with its reason; the one
-``REAL_ONLY`` name is skipped, as for the minimal engine.
+The ten deselected names are the first coding engine's ten, for the same reasons
+(``ENGINE_A_DEFERRED`` in ``conftest.py``): one CLI session per run, pinned
+to one model.
 """
 
 import json
@@ -52,7 +56,6 @@ from oaf_kernel.contracts.m07_engines import (
     SnapshotRef,
 )
 from oaf_kernel.contracts.m09_orchestrator import PendingActionCreate, ToolPin
-from oaf_kernel.fakes.m05_tools import FakeToolRunner
 from oaf_kernel.fakes.m07_engines import FakeBox
 from oaf_kernel.providers import ProviderProtocol
 from oaf_kernel.testing.harness import SUITES
@@ -72,28 +75,31 @@ from oaf_kernel.testing.m07_engines import (
     PlanStep,
 )
 
-from oaf_engines.coding.protocols import GATE_PROTOCOLS
 from oaf_engines.engine_a import ENGINE_ID, EngineA
-from oaf_engines.harness.record import RunRecord, read_effects, read_markers
+from oaf_engines.harness.record import RunRecord, read_effects
 from oaf_engines.minimal.engine import IMAGE_DIGEST_UNSET
 from oaf_engines.minimal.tools import wire_name
-from tests.conformance.conftest import ENGINE_A_DEFERRED, ENGINE_A_DEFERRED_COUNT
+from tests.coding.provider import mock_provider
 from tests.conformance.test_minimal_conformance import (
     CALL_INPUT,
-    STEP_TOOL,
     MinimalEngineHarness,
     _pin,
 )
-from tests.engine_a.fake_cli import Crash, FakeCli, Finish, Model, Say, Step, Tool, mock_provider
+from tests.engine_a.fake_cli import Crash, FakeCli, Model, Say, Step, Tool
 
 #: The output schema every spec here carries (module docstring).
 SCHEMA: dict[str, Any] = {"type": "object"}
+
+#: The counts a step reports when the plan does not say: none, so a run whose plan named no tokens
+#: ends with ``usage`` unknown rather than with a number nobody measured.
+NO_COUNTS = Model(reports_tokens=False)
 
 
 def script_of(plan: Sequence[PlanStep]) -> tuple[list[Step], list[Step]]:
     """The fake CLI's script for a plan, and its script for a repair turn."""
     script: list[Step] = []
     repair: list[Step] = []
+    finished = False
     for step in plan:
         match step:
             case PlanLog(line=line):
@@ -101,34 +107,44 @@ def script_of(plan: Sequence[PlanStep]) -> tuple[list[Step], list[Step]]:
             case PlanReport(event_type="run.progress.reported"):
                 script.append(Tool("report_progress", {"message": "planted progress"}))
             case PlanCallTool(tool_id=tool_id):
-                script += [Model(), Tool(wire_name(tool_id), dict(CALL_INPUT))]
+                script += [NO_COUNTS, Tool(wire_name(tool_id), dict(CALL_INPUT))]
             case PlanCallModel(fails=None):
-                script.append(Model())
+                script.append(NO_COUNTS)
             case PlanCallModel(fails="spend_refused"):
                 script.append(Model(spend_refused=True))
             case PlanCallModel():
                 script.append(Model(fails=True))
             case PlanFinish(output=output, tokens=tokens):
-                usage = (
-                    None
+                counts = (
+                    NO_COUNTS
                     if tokens is None
-                    else {"input_tokens": tokens[0], "output_tokens": tokens[1]}
+                    else Model(
+                        tokens={
+                            "input": tokens[0],
+                            "output": tokens[1],
+                            "reasoning": 0,
+                            "cache": {"read": 0, "write": 0},
+                        }
+                    )
                 )
-                script += [Model(), Finish(json.dumps(output), usage)]
+                # The answer is the last text the CLI wrote: there is no closing line to write.
+                script += [counts, Say(json.dumps(output))]
+                finished = True
             case PlanFail(code="engine.llm_error"):
                 script.append(Model(fails=True))
             case PlanFail(code="engine.output_invalid"):
-                script += [Model(), Finish("not json")]
-                repair += [Model(), Finish("still not json")]
+                script += [NO_COUNTS, Say("not json")]
+                repair += [NO_COUNTS, Say("still not json")]
+                finished = True
             case PlanFail(code=code):
                 raise NotImplementedError(f"no CLI stream for {code}")
             case PlanHitLimit(limit="max_steps"):
-                script += [Model()] * 100
+                script += [NO_COUNTS] * 100
             case _:
                 # Input, knowledge and child agents: names this file deselects.
                 continue
-    if not script or not isinstance(script[-1], Finish):
-        # A CLI whose model stops without an answer ends without a result line.
+    if not finished:
+        # A CLI whose model stops without an answer writes no text part and exits non-zero.
         script.append(Crash(1))
     return script, repair
 
@@ -157,7 +173,7 @@ class _HarnessPlatform:
 class PlannedEngineA(EngineA):
     """``EngineA`` with the plan's tools pinned on the spec, as ``PlannedEngine`` does."""
 
-    def __init__(self, pins: Sequence[ToolPin], runner: FakeToolRunner, **kw: Any) -> None:
+    def __init__(self, pins: Sequence[ToolPin], runner: Any, **kw: Any) -> None:
         super().__init__(**kw)
         self._pins = tuple(pins)
         self._runner = runner
@@ -181,11 +197,13 @@ class PlannedEngineA(EngineA):
 
     @property
     def tool_executions(self) -> list[str]:
+        from tests.conformance.test_minimal_conformance import STEP_TOOL
+
         return [call.tool_id for call in self._runner.calls if call.tool_id != STEP_TOOL]
 
 
 class EngineAHarness(MinimalEngineHarness):
-    """The box harness around a real ``EngineA`` and a fake CLI."""
+    """The box harness around a real ``EngineA`` and a fake opencode."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -212,10 +230,7 @@ class EngineAHarness(MinimalEngineHarness):
         )
         steps, descriptors, runner = self.plant_tools(plan)
         script, repair = script_of(plan)
-        # The suite's protocol is ``openai_chat``, so the step gate serves this run on that
-        # protocol's path and the fake CLI posts there: a CLI that spoke another protocol's path
-        # would be answered 404 by the gate, as a real one would.
-        cli = FakeCli(script, repair, call_path=GATE_PROTOCOLS[PROTOCOL].call_path)
+        cli = FakeCli(script, repair)
         self.clis.append(cli)
 
         async def prepare(runner: ToolRunner, pins: Sequence[ToolPin]) -> list[ToolDescriptor]:
@@ -249,7 +264,7 @@ class EngineAHarness(MinimalEngineHarness):
         definition = built.definition.model_copy(
             update={"output_schema": SCHEMA, "engine_id": ENGINE_ID}
         )
-        workspace = tempfile.mkdtemp(prefix="oaf-engine-a-conformance-")
+        workspace = tempfile.mkdtemp(prefix="oaf-opencode-conformance-")
         return built.model_copy(update={"definition": definition, "workspace_path": workspace})
 
     async def _recover(self, spec: EngineRunSpec) -> RunRecord:
@@ -280,21 +295,35 @@ def test_the_suite_this_runs_is_the_kernels_and_its_harness_is_a_fake_one() -> N
 
 
 def test_each_engine_a_deferred_name_is_a_real_test_of_the_suite() -> None:
+    """A deselection that matches nothing deselects nothing and reads as a pass. Each name here
+    must be a real test of the suite, and the count must be the number deselected."""
+    from tests.conformance.conftest import ENGINE_A_DEFERRED, ENGINE_A_DEFERRED_COUNT
+
+    names = {name for name in dir(M07EngineSuite) if name.startswith("test_")}
+    assert set(ENGINE_A_DEFERRED) <= names, set(ENGINE_A_DEFERRED) - names
     assert len(ENGINE_A_DEFERRED) == ENGINE_A_DEFERRED_COUNT
-    for name, deferred in ENGINE_A_DEFERRED.items():
-        assert callable(getattr(M07EngineSuite, name, None)), name
-        assert deferred.owner.strip() and deferred.reason.strip(), name
-        assert name not in REAL_ONLY, name
 
 
-async def test_every_model_call_of_the_suite_went_through_the_gate_with_a_marker_first() -> None:
-    """The step markers are what a later box counts: one per model call, written before it."""
+async def test_this_engine_supplies_every_optional_event_its_descriptor_declares() -> None:
+    """The descriptor's four optional events, driven in one run of this engine: the step gate's
+    ``run.llm_call.completed``, the toolset's ``run.progress.reported``, and
+    ``run.tool_call.started`` / ``.completed`` for a pinned tool run through the toolset into M09's
+    ledger. A descriptor that declares an event the engine cannot produce is a promise to the run
+    page that nothing will keep, so this is the measurement behind
+    ``EngineA.SUPPLIED_OPTIONAL_EVENTS``."""
+    from oaf_engines.engine_a.adapter import SUPPLIED_OPTIONAL_EVENTS
+
     harness = EngineAHarness()
-    plan: list[PlanStep] = [PlanCallModel(), PlanCallModel(), PlanFinish({"answer": "x"})]
+    plan: list[PlanStep] = [
+        PlanReport("run.progress.reported"),
+        PlanCallTool("tool.read"),
+        PlanFinish({"answer": "done"}, tokens=(31, 12)),
+    ]
     engine = harness.engine(plan)
-    spec = harness.spec(max_steps=10)
+    spec = harness.spec(max_steps=20)
     sink = harness.sink_for(spec)
     outcome = await engine.start(spec, sink, harness.inputs_for(spec))
-    assert outcome.outcome == "finished"
-    steps, _ = read_markers([e.model_dump(mode="json") for e in sink.events])
-    assert steps == len(engine.llm_calls) == 3
+    assert outcome.outcome == "finished", outcome
+    sent = set(sink.types) & SUPPLIED_OPTIONAL_EVENTS
+    assert sent == SUPPLIED_OPTIONAL_EVENTS, SUPPLIED_OPTIONAL_EVENTS - sent
+    assert engine.tool_executions == ["tool.read"]

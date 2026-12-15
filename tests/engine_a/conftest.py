@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""What engine A's unit tests build a run from: a spec on an Anthropic-protocol route with a
+"""What engine A's unit tests build a run from: a spec on an ``openai_chat`` route with a
 workspace, a recording platform for the toolset, and the fake CLI.
+
+The provider route behind the gate is ``tests.coding.provider``, not this module: it is about the
+CLI-agnostic half rather than about this CLI, so it sits beside the half it belongs to
+(oaf-engines#21).
 
 ``test_live.py`` and ``test_real_cli.py`` are collected only when what they need is there (a test
 key, the CLI on ``PATH``), so the default run neither skips nor fails them.
@@ -22,7 +26,8 @@ from oaf_kernel.contracts.m09_orchestrator import PendingActionCreate
 from oaf_engines.engine_a import ENGINE_ID, ENGINE_VERSION, EngineA
 from oaf_engines.engine_a.cli import CLI_COMMAND
 from oaf_engines.harness.record import RunRecord
-from tests.engine_a.fake_cli import FakeCli, mock_provider
+from tests.coding.provider import mock_provider
+from tests.engine_a.fake_cli import FakeCli
 from tests.fixtures import BROKER_BASE_URL, PROVIDER, frozen_agent, run_spec
 
 collect_ignore: list[str] = []
@@ -31,25 +36,13 @@ if not os.environ.get("OAF_LIVE_KEY"):
 if shutil.which(CLI_COMMAND) is None or not os.environ.get("OAF_REAL_CLI"):
     collect_ignore.append("test_real_cli.py")
 
-
-def engine_a_spec(workspace: Path, **kw: Any) -> EngineRunSpec:
-    definition = kw.pop(
-        "definition",
-        frozen_agent(engine_id=ENGINE_ID, engine_version=ENGINE_VERSION, **kw.pop("agent", {})),
-    )
-    return run_spec(
-        definition=definition,
-        workspace_path=str(workspace),
-        routes=(
-            BoxRoute(
-                route="r-provider",
-                base_url=BROKER_BASE_URL,
-                provider_id=PROVIDER,
-                protocol="anthropic_messages",
-            ),
-        ),
-        **kw,
-    )
+__all__ = [
+    "RecordingPlatform",
+    "build_engine",
+    "engine_a_spec",
+    "no_record",
+    "unknown_outcome",
+]
 
 
 class RecordingPlatform:
@@ -101,6 +94,27 @@ class RecordingPlatform:
 
 def unknown_outcome() -> Unreachable:
     return Unreachable(0, "ReadTimeout", maybe_delivered=True)
+
+
+def engine_a_spec(workspace: Path, **kw: Any) -> EngineRunSpec:
+    """A run of this engine: a workspace, and a provider route on the one protocol it declares."""
+    definition = kw.pop(
+        "definition",
+        frozen_agent(engine_id=ENGINE_ID, engine_version=ENGINE_VERSION, **kw.pop("agent", {})),
+    )
+    return run_spec(
+        definition=definition,
+        workspace_path=str(workspace),
+        routes=(
+            BoxRoute(
+                route="r-provider",
+                base_url=BROKER_BASE_URL,
+                provider_id=PROVIDER,
+                protocol="openai_chat",
+            ),
+        ),
+        **kw,
+    )
 
 
 async def no_record(spec: EngineRunSpec) -> RunRecord:
