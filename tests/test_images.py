@@ -145,3 +145,12 @@ def test_the_coding_tool_image_is_never_published() -> None:
     assert "oaf-engine --self-test" in text
     script = (Path(__file__).resolve().parents[1] / "scripts" / "coding_tool_live.sh").read_text()
     assert "docker push" not in script and "docker rmi" in script
+
+
+def test_engine_a_image_carries_the_coding_tool_recipe() -> None:
+    """``./oaf coding-tool add`` builds the tool image from the recipe of the installed release."""
+    final_stage = _dockerfile("engine-a").rsplit("\nFROM ", 1)[-1]
+    assert (
+        "COPY --chown=root:root images/coding-tool/Dockerfile /opt/oaf/coding-tool/Dockerfile"
+        in final_stage
+    )

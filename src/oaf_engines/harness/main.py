@@ -30,6 +30,7 @@ read, and every message is built from a code, a file name or an exception type.
 
 import argparse
 import contextlib
+import json
 import os
 import re
 import shutil
@@ -220,6 +221,19 @@ def print_coding_tool(name: str) -> int:
         _say(f"no coding tool is named {name}; known: {', '.join(known_tools())}")
         return EXIT_USAGE
     sys.stdout.write(path.read_text("utf-8"))
+    return EXIT_OK
+
+
+def print_coding_tool_descriptor() -> int:
+    """Print this image's tool as one ``engines.json`` entry (the ``coding-tool`` command lists the
+    tool from it). Its ``image_digest`` is the unset placeholder: an image cannot know its own."""
+    from oaf_engines.acp.settings import installed_tool
+
+    tool = installed_tool()
+    if tool is None:
+        _say("no coding tool is installed in this image")
+        return EXIT_USAGE
+    print(json.dumps(tool.descriptor().model_dump(mode="json"), sort_keys=True))
     return EXIT_OK
 
 
@@ -904,6 +918,11 @@ def main(argv: Sequence[str] | None = None, **overrides: Any) -> int:
         metavar="NAME",
         help="print a known ACP coding tool's settings file and exit",
     )
+    parser.add_argument(
+        "--print-coding-tool-descriptor",
+        action="store_true",
+        help="print this image's coding tool as an engines.json entry and exit",
+    )
     # The harness itself, as the entry point's child (``seal.supervise``); never typed by a person.
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(RELEASE_FLAG, type=int, default=None, help=argparse.SUPPRESS)
@@ -912,6 +931,8 @@ def main(argv: Sequence[str] | None = None, **overrides: Any) -> int:
         return self_test()
     if args.print_coding_tool:
         return print_coding_tool(args.print_coding_tool)
+    if args.print_coding_tool_descriptor:
+        return print_coding_tool_descriptor()
 
     import asyncio
 
