@@ -14,11 +14,12 @@ env:
 home_files:
   # Ask over ACP before every edit or command ("default"), rather than let a model-backed
   # classifier approve them ("auto"), which would spend steps on calls the agent did not make.
+  # The tool's own artifact tools are off: an artifact is saved with the platform's save_artifact.
   .qwen/settings.json: |
     {
       "security": {"auth": {"selectedType": "openai"}},
       "model": {"name": "{model}"},
-      "tools": {"approvalMode": "default"},
+      "tools": {"approvalMode": "default", "exclude": ["record_artifact", "record_source"]},
       "general": {"disableAutoUpdate": true, "disableUpdateNag": true},
       "privacy": {"usageStatisticsEnabled": false},
       "telemetry": {"enabled": false}
