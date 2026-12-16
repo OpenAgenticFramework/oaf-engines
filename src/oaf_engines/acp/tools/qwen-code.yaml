@@ -1,0 +1,30 @@
+# Qwen Code in ACP mode (`qwen --acp`), on the gate's OpenAI chat protocol.
+name: qwen-code
+version: 0.30.0
+package: "@qwen-code/qwen-code"
+command: [qwen, --acp]
+version_command: [qwen, --version]
+protocol: openai_chat
+licence: Apache-2.0
+env:
+  OPENAI_API_KEY: "{token}"
+  OPENAI_BASE_URL: "{gate_url}"
+  OPENAI_MODEL: "{model}"
+  QWEN_TELEMETRY_ENABLED: "false"
+home_files:
+  # Ask over ACP before every edit or command ("default"), rather than let a model-backed
+  # classifier approve them ("auto"), which would spend steps on calls the agent did not make.
+  .qwen/settings.json: |
+    {
+      "security": {"auth": {"selectedType": "openai"}},
+      "model": {"name": "{model}"},
+      "tools": {"approvalMode": "default"},
+      "general": {"disableAutoUpdate": true, "disableUpdateNag": true},
+      "privacy": {"usageStatisticsEnabled": false},
+      "telemetry": {"enabled": false}
+    }
+allow_kinds: [read, edit, delete, move, search, execute, think]
+# Project settings can add tool servers, hooks and providers; a project .env can set variables the
+# engine did not.
+refuse_paths: [.qwen, .env]
+login_paths: [.qwen/oauth_creds.json, .qwen/.env]
