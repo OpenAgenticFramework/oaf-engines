@@ -115,6 +115,9 @@ COPY --from=cli --chown=root:root /opt/coding-cli /usr/local/bin/opencode
 COPY --from=build --chown=root:root /opt/oaf/venv /opt/oaf/venv
 COPY --chown=root:root images/engine-a/THIRD_PARTY_NOTICES.md /opt/oaf/THIRD_PARTY_NOTICES.md
 COPY --chown=root:root images/engine-a/licenses /opt/oaf/licenses
+# The recipe ``./oaf coding-tool add`` builds an added tool's image from, so it always matches the
+# engine code of the installed release.
+COPY --chown=root:root images/coding-tool/Dockerfile /opt/oaf/coding-tool/Dockerfile
 
 # The cache directory the engine points the CLI at on a read-only root: the subdirectories it makes
 # at startup, made here instead. Nothing in it is written at run time.

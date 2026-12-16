@@ -38,3 +38,8 @@ allow_kinds: [read, edit, delete, move, search, execute, think, other]
 # engine did not.
 refuse_paths: [.qwen, .env]
 login_paths: [.qwen/oauth_creds.json, .qwen/.env]
+# How the tool writes a file, for the check run before the tool is listed.
+check_write:
+  tool: write_file
+  path_arg: file_path
+  content_arg: content

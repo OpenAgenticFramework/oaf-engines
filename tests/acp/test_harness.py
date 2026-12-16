@@ -4,11 +4,13 @@
 """The box finds the ACP tool installed in its image, and changes nothing when there is none."""
 
 import ctypes
+import json
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
+from oaf_kernel.contracts.m07_engines import EngineDescriptor
 
 from oaf_engines.acp.engine import AcpEngine
 from oaf_engines.acp.settings import TOOL_ENV, known_tool_path
@@ -17,10 +19,12 @@ from oaf_engines.harness.main import (
     ENGINES,
     EXIT_OK,
     EXIT_SOFTWARE,
+    EXIT_USAGE,
     box_descriptors,
     main,
     self_test,
 )
+from oaf_engines.minimal.engine import IMAGE_DIGEST_UNSET
 from tests.fixtures import frozen_agent, run_spec
 
 
@@ -143,3 +147,44 @@ def test_the_version_check_leaves_nothing_in_the_images_home(
     (tmp_path / "bin" / "fake-tool").write_text('#!/bin/sh\ntouch "$HOME/marker"\necho 1.2.3\n')
     assert self_test() == EXIT_OK
     assert not (tmp_path / "home" / "marker").exists()
+
+
+def test_print_descriptor_is_an_engines_json_entry(
+    fake_tool_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--print-coding-tool-descriptor"]) == EXIT_OK
+    entry = json.loads(capsys.readouterr().out)
+    assert entry["engine_id"] == "engine_a.fake_tool"
+    assert entry["image_digest"] == IMAGE_DIGEST_UNSET
+    descriptor = EngineDescriptor.model_validate(entry)
+    assert tuple(descriptor.supported_provider_protocols) == ("openai_chat",)
+
+
+def test_print_descriptor_without_a_tool_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(TOOL_ENV, raising=False)
+    assert main(["--print-coding-tool-descriptor"]) == EXIT_USAGE
+    assert "no coding tool is installed" in capsys.readouterr().err
+
+
+def test_check_without_a_tool_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(TOOL_ENV, raising=False)
+    assert main(["--check-coding-tool"]) == EXIT_USAGE
+    assert "no coding tool is installed" in capsys.readouterr().err
+
+
+def test_check_prints_each_result_and_fails_on_any(
+    fake_tool_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from oaf_engines.acp import check
+
+    monkeypatch.setattr(
+        check, "run_checks", lambda tool, workdir: [("edits_a_file", None), ("x", "it broke")]
+    )
+    assert main(["--check-coding-tool"]) == EXIT_SOFTWARE
+    assert capsys.readouterr().out.splitlines() == ["ok edits_a_file", "FAIL x: it broke"]
+    monkeypatch.setattr(check, "run_checks", lambda tool, workdir: [("edits_a_file", None)])
+    assert main(["--check-coding-tool"]) == EXIT_OK

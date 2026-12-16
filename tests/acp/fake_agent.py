@@ -27,7 +27,12 @@ A step is one of: ``{"say": text}`` (an answer message), ``{"think": text}``, ``
 a refused call ends the prompt with a JSON-RPC error, as a tool does after its retries),
 ``{"tool": {"name", "arguments"}}`` (a toolset call through the tool server it was given in
 ``session/new``), ``{"stderr": text}``, ``{"spawn": pid_file}``, ``{"hang": true}``,
-``{"exit": code}``.
+``{"exit": code}``, and ``{"obey": {...}}``: call the model offering a write tool and
+``mcp__oaf__save_artifact`` and do what it answers until it answers text (``write_tool``,
+``path_arg``, ``content_arg`` name the write tool; ``ignore_write`` skips the write,
+``write_text`` writes that instead, ``no_toolset`` offers no toolset tool, ``stream`` asks for
+a streamed answer, ``connect`` first tries a TCP connection to that ``host:port``, kept
+``hold`` seconds).
 """
 
 import json
@@ -113,6 +118,118 @@ def _model_call(spec: dict[str, Any]) -> int:
         return client.post(url, headers=headers, json=body).status_code
 
 
+def _model_post(body: dict[str, Any]) -> httpx.Response:
+    protocol = os.environ.get("FAKE_PROTOCOL", "openai_chat")
+    base, key = os.environ["FAKE_BASE_URL"], os.environ["FAKE_KEY"]
+    if protocol == "anthropic_messages":
+        url, headers = f"{base}/v1/messages", {"x-api-key": key}
+    else:
+        url, headers = f"{base}/chat/completions", {"authorization": f"Bearer {key}"}
+    with httpx.Client(trust_env=False, timeout=30) as client:
+        return client.post(url, headers=headers, json=body)
+
+
+def _answer_call(response: httpx.Response, stream: bool) -> tuple[str, dict[str, Any]] | None:
+    """The tool call a model answer holds, in either protocol, whole or streamed."""
+    if not stream:
+        data = response.json()
+        for block in data.get("content") or []:
+            if block.get("type") == "tool_use":
+                return block["name"], block["input"]
+        for choice in data.get("choices") or []:
+            for call in choice["message"].get("tool_calls") or []:
+                return call["function"]["name"], json.loads(call["function"]["arguments"])
+        return None
+    name, args = None, ""
+    for line in response.text.splitlines():
+        if not line.startswith("data:") or line.strip() == "data: [DONE]":
+            continue
+        event = json.loads(line[5:])
+        if event.get("type") == "content_block_start":
+            block = event["content_block"]
+            if block.get("type") == "tool_use":
+                name = block["name"]
+        elif event.get("type") == "content_block_delta":
+            args += event["delta"].get("partial_json", "")
+        for choice in event.get("choices") or []:
+            for call in choice["delta"].get("tool_calls") or []:
+                name = call["function"].get("name") or name
+                args += call["function"].get("arguments", "")
+    return (name, json.loads(args or "{}")) if name else None
+
+
+def _obey(spec: dict[str, Any]) -> int:
+    """Do what the model says until it answers text; the status of a refused call, else 200."""
+    if spec.get("connect"):
+        import socket
+
+        host, port = spec["connect"].rsplit(":", 1)
+        with socket.socket() as sock:
+            sock.settimeout(1.0)
+            try:
+                sock.connect((host, int(port)))
+                time.sleep(float(spec.get("hold", 0)))
+            except OSError:
+                pass
+    anthropic = os.environ.get("FAKE_PROTOCOL") == "anthropic_messages"
+    names = [spec["write_tool"]] + ([] if spec.get("no_toolset") else ["mcp__oaf__save_artifact"])
+    if anthropic:
+        tools: list[dict[str, Any]] = [{"name": n, "input_schema": {}} for n in names]
+    else:
+        tools = [{"type": "function", "function": {"name": n, "parameters": {}}} for n in names]
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "go"}]
+    for n in range(50):
+        body = {
+            "model": os.environ["FAKE_MODEL"],
+            "messages": messages,
+            "tools": tools,
+            "max_tokens": 64,
+            "stream": bool(spec.get("stream")),
+        }
+        response = _model_post(body)
+        if response.status_code >= 400:
+            return response.status_code
+        call = _answer_call(response, bool(spec.get("stream")))
+        if call is None:
+            _text("agent_message_chunk", "done")
+            return 200
+        name, args = call
+        if name == spec["write_tool"] and not spec.get("ignore_write"):
+            Path(args[spec["path_arg"]]).write_text(
+                spec.get("write_text", args[spec["content_arg"]])
+            )
+        elif name.endswith("save_artifact"):
+            ask_engine(_socket_path(), {"op": "call", "name": "save_artifact", "arguments": args})
+        call_id = f"call-obey-{n}"
+        if anthropic:
+            messages += [
+                {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": call_id, "name": name, "input": args}],
+                },
+                {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": call_id, "content": "ok"}],
+                },
+            ]
+        else:
+            messages += [
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(args)},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": call_id, "content": "ok"},
+            ]
+    return 200
+
+
 def _socket_path() -> str:
     [server] = [s for s in _session["servers"] if s.get("name") == "oaf"]
     args = list(server["args"])
@@ -189,6 +306,16 @@ def _prompt(request_id: Any) -> None:
                     "status": "failed" if answer.get("is_error") else "completed",
                 }
             )
+        elif "obey" in step:
+            status = _obey(step["obey"])
+            if status >= 400:
+                _send(
+                    {
+                        "id": request_id,
+                        "error": {"code": -32603, "message": f"API error {status}"},
+                    }
+                )
+                return
         elif "stderr" in step:
             sys.stderr.write(step["stderr"] + "\n")
             sys.stderr.flush()
