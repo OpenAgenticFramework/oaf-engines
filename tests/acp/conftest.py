@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""What the ACP engine's tests share: a ``CliSession`` with a planted token."""
+"""What the ACP engine's tests share: a ``CliSession`` with a planted token, and a settings file
+for the fake ACP tool. ``test_live.py`` is collected only with a test key and an installed tool."""
 
+import os
 from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
 
 from oaf_engines.coding.cli import CliSession
+
+collect_ignore: list[str] = []
+if not (os.environ.get("OAF_LIVE_KEY") and os.environ.get("OAF_CODING_TOOL")):
+    collect_ignore.append("test_live.py")
 
 #: The per-box token a session carries in these tests. Planted.
 PLANTED_TOKEN = "tok-PLANTED-acp-5e4d3c2b1a"

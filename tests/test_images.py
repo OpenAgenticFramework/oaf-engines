@@ -125,4 +125,23 @@ def test_the_coding_image_is_published_and_no_longer_says_a_licence_review_is_pe
     engine_a = _dockerfile("engine-a")
     assert "PUBLIC" in engine_a and "no credential" in engine_a
     assert "org.openagenticframework.licence-review" not in engine_a
-    assert sorted(d.name for d in IMAGES.iterdir() if d.is_dir()) == ["engine-a", "minimal"]
+    assert sorted(d.name for d in IMAGES.iterdir() if d.is_dir()) == [
+        "coding-tool",
+        "engine-a",
+        "minimal",
+    ]
+
+
+def test_the_coding_tool_image_is_never_published() -> None:
+    """``images/coding-tool`` carries a vendor's tool, so it is built on the server that runs it and
+    never published (oaf-engines#41): no workflow builds or pushes it, and the image says so. It is
+    checked by ``scripts/coding_tool_live.sh``, which builds it locally and never pushes."""
+    workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    for workflow in workflows.glob("*.yml"):
+        assert "coding-tool" not in workflow.read_text("utf-8"), workflow.name
+    text = _dockerfile("coding-tool")
+    assert 'org.openagenticframework.publish="never"' in text
+    assert "FROM ${BASE_IMAGE}" in text and "USER 10001:10001" in text
+    assert "oaf-engine --self-test" in text
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "coding_tool_live.sh").read_text()
+    assert "docker push" not in script and "docker rmi" in script
