@@ -37,6 +37,7 @@ anything that does escape into a ``platform.internal`` error result, because rul
 call goes back to the agent, and a runner defect must not become an engine crash.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -194,9 +195,24 @@ class OfferedTool:
         )
 
 
+#: Providers refuse a tool name over 64 characters, and an MCP tool id's prefix alone is 38.
+_WIRE_NAME_MAX = 64
+#: Hex digits of the tool id's hash kept when a name is shortened: 48 bits.
+_WIRE_HASH_LEN = 12
+
+
 def wire_name(tool_id: str) -> str:
-    """``files.list`` -> ``files_list``: a name every supported protocol accepts."""
+    """``files.list`` -> ``files_list``: a name every supported protocol accepts.
+
+    A name past the 64-character cap keeps its head and ends in a hash of the whole tool id, so it
+    is the same on every call and two long ids that share a head still differ (oaf-engines#27).
+    The model's call comes back by that name and is looked up in ``offered_tools``, which holds
+    the real tool id.
+    """
     name = tool_id.replace(".", "_")
+    if len(name) > _WIRE_NAME_MAX:
+        digest = hashlib.sha256(tool_id.encode()).hexdigest()[:_WIRE_HASH_LEN]
+        name = f"{name[: _WIRE_NAME_MAX - _WIRE_HASH_LEN - 1]}_{digest}"
     if not _WIRE_NAME.fullmatch(name):
         raise ToolsUnavailable(f"the tool {tool_id} has no name a model can be offered")
     return name
