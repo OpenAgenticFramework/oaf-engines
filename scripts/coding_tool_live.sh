@@ -68,7 +68,7 @@ docker run --rm --user 10001:10001 \
   -v "$REPO:/src:ro" --tmpfs /tmp:exec,mode=1777 --tmpfs /w:uid=10001,gid=10001 \
   --entrypoint sh "$tag-$name" -c '
     set -e
-    python3 -m pip install -q --no-cache-dir --target /tmp/pydeps \
+    /usr/local/bin/python3 -m pip install -q --no-cache-dir --target /tmp/pydeps \
       pytest==9.2.0 pytest-asyncio==1.4.1.post1 >/dev/null
     mkdir -p /w/home && cd /src
     PYTHONPATH=/tmp/pydeps:/src /opt/oaf/venv/bin/python -m pytest \
