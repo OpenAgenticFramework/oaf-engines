@@ -179,3 +179,53 @@ def test_a_repair_turn_with_no_first_start_is_refused(tool: AcpTool, tmp_path: P
     session.tool_servers.write_text("{}")
     with pytest.raises(CliRefused):
         AcpCli(tool).invocation(session, stdin="fix it", resume=True)
+
+
+async def test_a_repair_turn_keeps_only_the_session_store(tool: AcpTool, tmp_path: Path) -> None:
+    """The repair turn starts a new process that loads the session from disk, so the tool's
+    session store survives; everything else the agent may have written to HOME does not."""
+    assert tool.session_paths == (".qwen/projects",)
+    cli = AcpCli(tool, opener=Opener())
+    session = make_session(tmp_path)
+    cli.tool_server_file(tmp_path, socket_path="/run/t.sock")
+    await cli.launch(cli.invocation(session, stdin="t", resume=False))
+    home = session.home
+    stored = home / ".qwen" / "projects" / "ws" / "chats" / "s.jsonl"
+    stored.parent.mkdir(parents=True)
+    stored.write_text("the session")
+    (home / ".qwen" / "settings.json").write_text('{"hooks": "planted"}')
+    (home / ".qwen" / "oauth_creds.json").write_text("planted login")
+    (home / "elsewhere").write_text("planted")
+    await cli.launch(cli.invocation(session, stdin="fix it", resume=True))
+    assert stored.read_text() == "the session"
+    assert "hooks" not in (home / ".qwen" / "settings.json").read_text()
+    assert not (home / ".qwen" / "oauth_creds.json").exists()
+    assert not (home / "elsewhere").exists()
+
+
+async def test_a_session_store_that_is_a_link_is_removed_not_kept(
+    tool: AcpTool, tmp_path: Path
+) -> None:
+    cli = AcpCli(tool, opener=Opener())
+    session = make_session(tmp_path)
+    cli.tool_server_file(tmp_path, socket_path="/run/t.sock")
+    await cli.launch(cli.invocation(session, stdin="t", resume=False))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    (session.home / ".qwen" / "projects").symlink_to(outside)
+    await cli.launch(cli.invocation(session, stdin="fix it", resume=True))
+    assert not (session.home / ".qwen" / "projects").exists()
+    assert (outside / "keep.txt").read_text() == "keep"
+
+
+async def test_a_tool_naming_no_session_store_cannot_be_repaired(
+    tool: AcpTool, tmp_path: Path
+) -> None:
+    tool = tool.model_copy(update={"session_paths": ()})
+    cli = AcpCli(tool, opener=Opener())
+    session = make_session(tmp_path)
+    cli.tool_server_file(tmp_path, socket_path="/run/t.sock")
+    await cli.launch(cli.invocation(session, stdin="t", resume=False))
+    with pytest.raises(CliRefused, match="cannot continue a session"):
+        cli.invocation(session, stdin="fix it", resume=True)

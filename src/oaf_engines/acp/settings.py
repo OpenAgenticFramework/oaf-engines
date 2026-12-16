@@ -68,6 +68,9 @@ class AcpTool(BaseModel):
     allow_kinds: frozenset[str]
     refuse_paths: tuple[str, ...] = ()
     login_paths: tuple[str, ...] = ()
+    #: Where under HOME the tool keeps its sessions: kept for the repair turn, which loads the
+    #: session in a new process. A tool naming none cannot be repaired.
+    session_paths: tuple[str, ...] = ()
     licence: str = Field(min_length=1)
 
     @field_validator("env")
@@ -89,7 +92,7 @@ class AcpTool(BaseModel):
                 raise ValueError(f"{path} names unknown placeholders: {', '.join(sorted(unknown))}")
         return value
 
-    @field_validator("refuse_paths", "login_paths")
+    @field_validator("refuse_paths", "login_paths", "session_paths")
     @classmethod
     def _paths(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         for path in value:

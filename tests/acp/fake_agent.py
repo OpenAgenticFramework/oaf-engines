@@ -26,11 +26,13 @@ A step is one of: ``{"say": text}`` (an answer message), ``{"think": text}``, ``
 ``FAKE_MODEL``, on ``FAKE_PROTOCOL``; ``fails`` / ``spend_refused`` plant the provider's answers;
 a refused call ends the prompt with a JSON-RPC error, as a tool does after its retries),
 ``{"tool": {"name", "arguments"}}`` (a toolset call through the tool server it was given in
-``session/new``), ``{"stderr": text}``, ``{"hang": true}``, ``{"exit": code}``.
+``session/new``), ``{"stderr": text}``, ``{"spawn": pid_file}``, ``{"hang": true}``,
+``{"exit": code}``.
 """
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -190,6 +192,16 @@ def _prompt(request_id: Any) -> None:
         elif "stderr" in step:
             sys.stderr.write(step["stderr"] + "\n")
             sys.stderr.flush()
+        elif "spawn" in step:
+            # A background child in the tool's process group, left running (a dev server, a
+            # shell job); its pid goes to the named file.
+            child = subprocess.Popen(
+                ["sleep", "300"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            Path(step["spawn"]).write_text(str(child.pid))
         elif "hang" in step:
             # Busy until cancelled: a real tool still reads its stdin while it works.
             while (message := _read()) is not None:

@@ -147,7 +147,7 @@ class AcpProcess:
                     await self._notify("session/cancel", {"sessionId": self.session_id})
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(asyncio.shield(self._process.wait()), _CANCEL_GRACE_S)
-            await self._stop_group()
+        await self._stop_group()
         for task in (self._driver, self._reader):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -157,16 +157,15 @@ class AcpProcess:
     # --- the process ----------------------------------------------------------------------------
 
     async def _stop_group(self) -> None:
-        if self._process.returncode is not None:
-            return
+        """Stop the tool's whole process group. Also when the tool has exited by itself: a child it
+        left (a dev server, a shell job) is still in the group, and would outlive the run."""
         with contextlib.suppress(ProcessLookupError):
             os.killpg(self._process.pid, signal.SIGTERM)
-        try:
+        with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._process.wait(), _KILL_GRACE_S)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self._process.pid, signal.SIGKILL)
-            await self._process.wait()
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(self._process.pid, signal.SIGKILL)
+        await self._process.wait()
 
     async def _drain_stderr(self) -> None:
         stream = self._process.stderr
@@ -384,14 +383,14 @@ class AcpProcess:
         await self._finish()
 
     async def _finish(self) -> None:
-        """The prompt is over: close the tool's stdin and give it a moment to exit by itself."""
+        """The prompt is over: close the tool's stdin, give it a moment to exit by itself, then stop
+        what is left of its group."""
         stdin = self._process.stdin
         if stdin is not None:
             stdin.close()
-        try:
+        with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(asyncio.shield(self._process.wait()), _EXIT_GRACE_S)
-        except TimeoutError:
-            await self._stop_group()
+        await self._stop_group()
 
 
 async def open_acp(

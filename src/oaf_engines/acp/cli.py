@@ -14,7 +14,8 @@ for its project settings; a repository must not be able to name another base URL
 hook or another tool server.
 
 **``HOME`` is emptied before every start** and the settings file's ``home_files`` are written into
-it, because the agent's shell can write there between the first start and the repair turn.
+it, because the agent's shell can write there between the first start and the repair turn. A
+repair start keeps only the tool's ``session_paths``, where it loads the session from.
 
 **The repair turn** loads the first start's session (``session/load``). A tool that did not declare
 ``loadSession`` cannot have its answer repaired, and that is refused rather than sending the repair
@@ -76,11 +77,19 @@ def _found(workspace: Path, names: tuple[str, ...]) -> list[str]:
     return found
 
 
-def _empty(home: Path) -> None:
-    """Remove everything in ``home``; a link is removed, never followed."""
+def _empty(home: Path, keep: tuple[str, ...] = ()) -> None:
+    """Remove everything in ``home`` but the real directories named in ``keep`` (relative paths);
+    a link is removed, never followed, even where ``keep`` names it."""
+    parts = [Path(k).parts for k in keep]
     for entry in home.iterdir():
         if entry.is_symlink() or not entry.is_dir():
             entry.unlink()
+            continue
+        below = [p[1:] for p in parts if p and p[0] == entry.name]
+        if any(not p for p in below):
+            continue  # a kept directory
+        if below:
+            _empty(entry, tuple(str(Path(*p)) for p in below))
         else:
             shutil.rmtree(entry)
 
@@ -133,12 +142,17 @@ class AcpCli:
         load: str | None = None
         if resume:
             first = self._first.get(session.session_id)
-            if first is None or first.session_id is None or not first.can_load_session:
+            if (
+                first is None
+                or first.session_id is None
+                or not first.can_load_session
+                or not self.tool.session_paths
+            ):
                 raise CliRefused(CANNOT_REPAIR)
             load = first.session_id
         env_values, files = self.tool.render(session)
         try:
-            _empty(session.home)
+            _empty(session.home, self.tool.session_paths if resume else ())
             for name, text in files.items():
                 target = session.home / name
                 target.parent.mkdir(parents=True, exist_ok=True)

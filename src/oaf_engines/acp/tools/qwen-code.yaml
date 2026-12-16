@@ -31,6 +31,8 @@ home_files:
     }
 # "other" is how the tool labels a call of the platform toolset (and its own minor tools); "fetch"
 # is never allowed, and the box reaches nothing but the step gate anyway.
+# Kept for the repair turn, which loads the session from here in a new process.
+session_paths: [.qwen/projects]
 allow_kinds: [read, edit, delete, move, search, execute, think, other]
 # Project settings can add tool servers, hooks and providers; a project .env can set variables the
 # engine did not.

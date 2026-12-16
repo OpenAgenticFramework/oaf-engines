@@ -24,6 +24,8 @@ home_files:
     {"hasCompletedOnboarding": true}
 # "other" is how the tool labels a call of the platform toolset (and its own minor tools); "fetch"
 # is never allowed, and the box reaches nothing but the step gate anyway.
+# Kept for the repair turn, which loads the session from here in a new process.
+session_paths: [.claude/projects]
 allow_kinds: [read, edit, delete, move, search, execute, think, other]
 # Project settings can set hooks, a key helper and another base URL; .mcp.json adds tool servers.
 refuse_paths: [.claude, .mcp.json]

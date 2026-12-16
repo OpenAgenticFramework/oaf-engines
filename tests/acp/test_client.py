@@ -3,8 +3,10 @@
 
 """The ACP client against a real child process: ``tests/acp/fake_agent.py``."""
 
+import asyncio
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -213,3 +215,22 @@ def test_the_stream_map_turns_lines_into_items() -> None:
         Result(ok=True, text="done", subtype="end_turn", usage=None, session_id="s", closing=True)
     ]
     assert mapper.feed("not json") == [Log("not json")]
+
+
+async def test_a_child_left_by_a_tool_that_exits_by_itself_is_stopped(tmp_path: Path) -> None:
+    """The tool ends its turn and exits on its own, leaving a background child in its group: the
+    child is stopped too, rather than outliving the run."""
+    pid_file = tmp_path / "child.pid"
+    _, lines, _ = await run(tmp_path, {"steps": [{"spawn": str(pid_file)}, {"say": "done"}]})
+    assert lines[-1]["t"] == "result"
+    child = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        await asyncio.sleep(0.1)
+    else:
+        os.kill(child, signal.SIGKILL)
+        pytest.fail("the tool's background child was left running")

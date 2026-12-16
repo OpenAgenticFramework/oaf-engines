@@ -65,6 +65,7 @@ def test_no_known_tool_may_ask_to_fetch(name: str) -> None:
         ("env", {"X": "{secret}"}),
         ("home_files", {"a.json": "{secret}"}),
         ("home_files", {"../escape": "x"}),
+        ("session_paths", ["/abs"]),
         ("unknown_field", 1),
     ],
 )
