@@ -29,11 +29,13 @@ read, and every message is built from a code, a file name or an exception type.
 """
 
 import argparse
+import contextlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -176,14 +178,26 @@ def _coding_tool_problem() -> str | None:
         return None
     if shutil.which(tool.command[0]) is None:
         return f"this image carries {tool.name} and has no {tool.command[0]}"
+    # The version command gets a scratch HOME when one can be made (not on a read-only root), so
+    # the check never leaves the tool's state in the HOME it then checks for logins.
+    env = dict(os.environ)
+    scratch: str | None = None
+    with contextlib.suppress(OSError):
+        scratch = tempfile.mkdtemp(prefix="oaf-tool-probe-")
+        env["HOME"] = scratch
     try:
         printed = subprocess.run(
-            tool.version_command, capture_output=True, text=True, timeout=60, check=False
+            tool.version_command, capture_output=True, text=True, timeout=60, check=False, env=env
         ).stdout
     except (OSError, subprocess.TimeoutExpired) as failed:
         return f"{tool.name}'s version command failed: {type(failed).__name__}"
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
     if tool.version not in printed.split():
         return f"{tool.name} is not version {tool.version}: it printed {printed.strip()[:80]!r}"
+    # The image's HOME and root's. A home this user cannot search is not checked here: the image
+    # build runs this check as root (images/coding-tool/Dockerfile), where every home is readable.
     homes = {Path(os.path.expanduser("~")), Path("/root")}
     found = sorted(
         str(home / name)

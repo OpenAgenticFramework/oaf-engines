@@ -133,3 +133,13 @@ def test_print_coding_tool_refuses_an_unknown_name(capsys: pytest.CaptureFixture
     assert main(["--print-coding-tool", "nope"]) != EXIT_OK
     err = capsys.readouterr().err
     assert "claude-code" in err and "qwen-code" in err
+
+
+def test_the_version_check_leaves_nothing_in_the_images_home(
+    fake_tool_file: Path, tmp_path: Path
+) -> None:
+    """The version command runs with a scratch HOME, so the image check never writes state into the
+    HOME it then checks for logins (and the build need not swap HOME to stay clean)."""
+    (tmp_path / "bin" / "fake-tool").write_text('#!/bin/sh\ntouch "$HOME/marker"\necho 1.2.3\n')
+    assert self_test() == EXIT_OK
+    assert not (tmp_path / "home" / "marker").exists()

@@ -33,8 +33,9 @@ COPY --chown=root:root coding-tool.yaml /opt/oaf/coding-tool.yaml
 ENV OAF_CODING_TOOL=/opt/oaf/coding-tool.yaml \
     PATH="/opt/coding-tool/bin:$PATH"
 # The image checks itself as a box would: the settings file loads, the tool is on PATH and is the
-# pinned version, and no login of it is in the image.
-RUN HOME=/tmp/probe oaf-engine --self-test && rm -rf /tmp/probe
+# pinned version, and no login of it is in the image's HOME or root's. As root, so every home can
+# be looked in.
+RUN oaf-engine --self-test
 USER 10001:10001
 WORKDIR /opt/oaf
 ENTRYPOINT ["oaf-engine"]
