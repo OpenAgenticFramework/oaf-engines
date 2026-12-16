@@ -173,6 +173,15 @@ class AcpCli:
         except (OSError, ValueError) as err:
             raise CliRefused(f"the tool server file could not be read: {err}") from err
         servers = [s for s in data.get("mcpServers", []) if isinstance(s, dict)]
+        # ACP has no system prompt, so a new session gets the agent's instructions first in its one
+        # prompt. A repaired session was loaded with them already.
+        if not resume and session.system_prompt_file is not None:
+            try:
+                system = session.system_prompt_file.read_text("utf-8").strip()
+            except OSError as err:
+                raise CliRefused(f"the agent's instructions could not be read: {err}") from err
+            if system:
+                stdin = f"{system}\n\n{stdin}"
         invocation = CliInvocation(
             argv=self.tool.command, env=env, cwd=session.workspace, stdin=stdin
         )

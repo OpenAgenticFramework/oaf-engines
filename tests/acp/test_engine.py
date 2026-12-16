@@ -100,6 +100,22 @@ async def test_a_run_edits_a_file_calls_a_tool_and_saves_an_artifact(
     assert {s["headers"]["x-api-key"] for s in seen} == {BROKER_TOKEN}
 
 
+async def test_the_agents_instructions_reach_the_tool_before_the_task(tmp_path: Path) -> None:
+    # ACP has no system prompt, so the agent's own instructions go first in the one prompt the tool
+    # gets. Without them a real tool sees only the run's input ("go") and asks what to do.
+    record = tmp_path / "record.jsonl"
+    tool = fake_tool(tmp_path, {"steps": [{"say": "done"}], "record": str(record)})
+    spec = acp_spec(tool, _workspace(tmp_path), agent={"prompt": "Write notes.txt saying ready."})
+    outcome, _ = await _run(build(tool), spec)
+    assert outcome.outcome == "finished", outcome
+    sent = [json.loads(line) for line in record.read_text().splitlines()]
+    prompts = [m for m in sent if m.get("method") == "session/prompt"]
+    assert len(prompts) == 1
+    text = "\n".join(b["text"] for b in prompts[0]["params"]["prompt"] if b.get("type") == "text")
+    assert "Write notes.txt saying ready." in text
+    assert text.index("Write notes.txt saying ready.") == 0
+
+
 async def test_the_step_limit_ends_the_run(tmp_path: Path) -> None:
     tool = fake_tool(tmp_path, {"steps": [{"model": {}}] * 10 + [{"say": "never"}]})
     seen: list[dict[str, Any]] = []
