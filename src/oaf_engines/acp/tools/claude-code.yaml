@@ -19,6 +19,9 @@ env:
   DISABLE_AUTOUPDATER: "1"
   DISABLE_TELEMETRY: "1"
   DISABLE_ERROR_REPORTING: "1"
+  # The toolset's tools in the tool list itself, not behind the tool's own tool search: with it on,
+  # the model sees a placeholder and must search before it can save an artifact.
+  ENABLE_TOOL_SEARCH: "false"
 home_files:
   .claude.json: |
     {"hasCompletedOnboarding": true}

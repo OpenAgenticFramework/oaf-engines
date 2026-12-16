@@ -102,3 +102,9 @@ def test_check_write_must_name_args(tmp_path: Path) -> None:
 @pytest.mark.parametrize("name", ["qwen-code", "claude-code"])
 def test_every_known_tool_says_how_it_writes(name: str) -> None:
     assert load_tool(known_tool_path(name)).check_write is not None
+
+
+def test_claude_code_lists_the_toolset_without_its_tool_search() -> None:
+    # Measured: with its tool search on, the request offers ToolSearch and a placeholder and no
+    # toolset tool, so the check's save_artifact step never happens.
+    assert load_tool(known_tool_path("claude-code")).env["ENABLE_TOOL_SEARCH"] == "false"
