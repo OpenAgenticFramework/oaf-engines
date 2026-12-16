@@ -44,6 +44,12 @@ docker run --rm --read-only oaf-engines-opencode --self-test  # also checks open
 credential. Engine A's image ships `/opt/oaf/THIRD_PARTY_NOTICES.md` for the MIT and LGPL-2
 components in it.
 
+Other coding tools that speak ACP (the Agent Client Protocol) run through one more engine,
+`oaf_engines.acp`, described by a settings file per tool in `src/oaf_engines/acp/tools`. Their
+images (`images/coding-tool`) are built on the server that runs them, on top of the engine-a image,
+and we never publish an image that contains one. `scripts/coding_tool_live.sh <tool>` builds one
+locally and checks it.
+
 An engine does not run on its own: it runs in a box the orchestrator starts. Run the whole platform with `docker compose up` from the [glue repository](https://github.com/OpenAgenticFramework/OpenAgenticFramework); see [Getting started](https://openagenticframework.github.io/OpenAgenticFramework/getting-started.html).
 
 ## Documentation

@@ -1,0 +1,32 @@
+# Claude Code through its ACP adapter, on the gate's Anthropic messages protocol.
+name: claude-code
+version: 0.117.1
+package: "@agentclientprotocol/claude-agent-acp"
+command: [claude-agent-acp]
+version_command: [claude-agent-acp, --version]
+protocol: anthropic_messages
+licence: Apache-2.0
+env:
+  ANTHROPIC_API_KEY: "{token}"
+  ANTHROPIC_BASE_URL: "{gate_url}"
+  ANTHROPIC_MODEL: "{model}"
+  # Every model the tool might pick for a side task is the pinned one.
+  ANTHROPIC_SMALL_FAST_MODEL: "{model}"
+  ANTHROPIC_DEFAULT_HAIKU_MODEL: "{model}"
+  ANTHROPIC_DEFAULT_SONNET_MODEL: "{model}"
+  ANTHROPIC_DEFAULT_OPUS_MODEL: "{model}"
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+  DISABLE_AUTOUPDATER: "1"
+  DISABLE_TELEMETRY: "1"
+  DISABLE_ERROR_REPORTING: "1"
+home_files:
+  .claude.json: |
+    {"hasCompletedOnboarding": true}
+# "other" is how the tool labels a call of the platform toolset (and its own minor tools); "fetch"
+# is never allowed, and the box reaches nothing but the step gate anyway.
+# Kept for the repair turn, which loads the session from here in a new process.
+session_paths: [.claude/projects]
+allow_kinds: [read, edit, delete, move, search, execute, think, other]
+# Project settings can set hooks, a key helper and another base URL; .mcp.json adds tool servers.
+refuse_paths: [.claude, .mcp.json]
+login_paths: [.claude/.credentials.json]

@@ -13,6 +13,8 @@ dependencies = [
     # through its ``BuiltinToolRunner``, and its ``builtin_tools.json`` is the one schema source.
     "oaf-box",
     "httpx>=0.28",
+    # The settings file of an ACP coding tool (oaf_engines.acp.settings).
+    "pyyaml>=6",
 ]
 
 [project.scripts]
@@ -242,6 +244,7 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "ruff>=0.6",
+    "types-PyYAML>=6",
 ]
 
 [build-system]

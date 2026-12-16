@@ -1,0 +1,40 @@
+# Qwen Code in ACP mode (`qwen --acp`), on the gate's OpenAI chat protocol.
+name: qwen-code
+version: 0.30.0
+package: "@qwen-code/qwen-code"
+command: [qwen, --acp]
+version_command: [qwen, --version]
+protocol: openai_chat
+licence: Apache-2.0
+env:
+  OPENAI_API_KEY: "{token}"
+  OPENAI_BASE_URL: "{gate_url}"
+  OPENAI_MODEL: "{model}"
+  QWEN_TELEMETRY_ENABLED: "false"
+home_files:
+  # Ask over ACP before every edit or command ("default"), rather than let a model-backed
+  # classifier approve them ("auto"), which would spend steps on calls the agent did not make.
+  # The tool's own artifact tools are off: an artifact is saved with the platform's save_artifact.
+  # Tool search is off, so the platform toolset is in the model's tool list, not behind a search.
+  .qwen/settings.json: |
+    {
+      "security": {"auth": {"selectedType": "openai"}},
+      "model": {"name": "{model}"},
+      "tools": {
+        "approvalMode": "default",
+        "exclude": ["record_artifact", "record_source"],
+        "toolSearch": {"enabled": false}
+      },
+      "general": {"disableAutoUpdate": true, "disableUpdateNag": true},
+      "privacy": {"usageStatisticsEnabled": false},
+      "telemetry": {"enabled": false}
+    }
+# "other" is how the tool labels a call of the platform toolset (and its own minor tools); "fetch"
+# is never allowed, and the box reaches nothing but the step gate anyway.
+# Kept for the repair turn, which loads the session from here in a new process.
+session_paths: [.qwen/projects]
+allow_kinds: [read, edit, delete, move, search, execute, think, other]
+# Project settings can add tool servers, hooks and providers; a project .env can set variables the
+# engine did not.
+refuse_paths: [.qwen, .env]
+login_paths: [.qwen/oauth_creds.json, .qwen/.env]

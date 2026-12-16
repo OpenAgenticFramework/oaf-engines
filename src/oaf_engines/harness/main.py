@@ -29,10 +29,13 @@ read, and every message is built from a code, a file name or an exception type.
 """
 
 import argparse
+import contextlib
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -70,11 +73,16 @@ __all__ = [
     "EXIT_SOFTWARE",
     "EXIT_TEMPFAIL",
     "EXIT_UNAVAILABLE",
+    "EXIT_USAGE",
+    "box_descriptors",
     "main",
+    "print_coding_tool",
     "self_test",
 ]
 
 EXIT_OK = 0
+#: ``EX_USAGE``: a command line this program does not accept.
+EXIT_USAGE = 64
 #: ``EX_UNAVAILABLE``: the box's files never arrived.
 EXIT_UNAVAILABLE = 69
 #: ``EX_SOFTWARE``: the box could not run or could not report.
@@ -109,7 +117,17 @@ class _Engines(Mapping[str, type[MinimalEngine]]):
                 ENGINE_ID: MinimalEngine,
                 ENGINE_A_ID: EngineA,
             }
-        return self._all
+        every = dict(self._all)
+        # The ACP coding tool this image carries, if any (``acp.settings.TOOL_ENV``): read each
+        # time rather than kept, since it is one small file and an image either has it or not.
+        from oaf_engines.acp.settings import installed_tool
+
+        tool = installed_tool()
+        if tool is not None:
+            from oaf_engines.acp.engine import AcpEngine
+
+            every[tool.engine_id] = AcpEngine
+        return every
 
     def __getitem__(self, engine_id: str) -> type[MinimalEngine]:
         if engine_id == ENGINE_ID:
@@ -137,6 +155,74 @@ def _say(message: str) -> None:
     print(f"oaf-box: {message}", file=sys.stderr)
 
 
+def box_descriptors() -> list[EngineDescriptor]:
+    """The engines this image runs: the packaged descriptor file, plus the ACP coding tool the
+    image carries when it carries one (its descriptor comes from its settings file)."""
+    from oaf_engines.acp.settings import installed_tool
+
+    descriptors = list(list_engines(packaged_descriptor_path()))
+    tool = installed_tool()
+    if tool is not None:
+        descriptors.append(tool.descriptor())
+    return descriptors
+
+
+def _coding_tool_problem() -> str | None:
+    """What is wrong with the ACP coding tool this image carries, or ``None`` (also when it carries
+    none): its command must be on ``PATH``, print the pinned version, and no login of it may be in
+    the image."""
+    from oaf_engines.acp.settings import installed_tool
+
+    tool = installed_tool()
+    if tool is None:
+        return None
+    if shutil.which(tool.command[0]) is None:
+        return f"this image carries {tool.name} and has no {tool.command[0]}"
+    # The version command gets a scratch HOME when one can be made (not on a read-only root), so
+    # the check never leaves the tool's state in the HOME it then checks for logins.
+    env = dict(os.environ)
+    scratch: str | None = None
+    with contextlib.suppress(OSError):
+        scratch = tempfile.mkdtemp(prefix="oaf-tool-probe-")
+        env["HOME"] = scratch
+    try:
+        printed = subprocess.run(
+            tool.version_command, capture_output=True, text=True, timeout=60, check=False, env=env
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired) as failed:
+        return f"{tool.name}'s version command failed: {type(failed).__name__}"
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+    if tool.version not in printed.split():
+        return f"{tool.name} is not version {tool.version}: it printed {printed.strip()[:80]!r}"
+    # The image's HOME and root's. A home this user cannot search is not checked here: the image
+    # build runs this check as root (images/coding-tool/Dockerfile), where every home is readable.
+    homes = {Path(os.path.expanduser("~")), Path("/root")}
+    found = sorted(
+        str(home / name)
+        for home in homes
+        for name in tool.login_paths
+        if os.path.lexists(home / name)
+    )
+    if found:
+        return f"the image carries login state: {', '.join(found)}"
+    return None
+
+
+def print_coding_tool(name: str) -> int:
+    """Print a known ACP tool's settings file (the ``coding-tool`` command reads it this way)."""
+    from oaf_engines.acp.settings import known_tool_path, known_tools
+
+    try:
+        path = known_tool_path(name)
+    except KeyError:
+        _say(f"no coding tool is named {name}; known: {', '.join(known_tools())}")
+        return EXIT_USAGE
+    sys.stdout.write(path.read_text("utf-8"))
+    return EXIT_OK
+
+
 def self_test() -> int:
     """Everything the image can check about itself without a run, a network or a credential.
 
@@ -145,7 +231,7 @@ def self_test() -> int:
     declared contract matches it — on a read-only root, as a box runs.
     """
     try:
-        descriptors: Sequence[EngineDescriptor] = list_engines(packaged_descriptor_path())
+        descriptors: Sequence[EngineDescriptor] = box_descriptors()
     except (OSError, ValueError) as unreadable:
         # A broken image rather than a broken run, and exactly what this check is for: a missing
         # or malformed descriptor file used to come out of here as a traceback.
@@ -204,6 +290,10 @@ def self_test() -> int:
             # as the box user's login; the image must carry none.
             _say(f"the image carries login state: {', '.join(found)}")
             return EXIT_SOFTWARE
+    problem = _coding_tool_problem()
+    if problem is not None:
+        _say(problem)
+        return EXIT_SOFTWARE
     try:
         # As a run does: set, then read back. The harness makes itself non-dumpable before it reads
         # a credential (oaf-engines#133), so an image or platform where that fails refuses every
@@ -224,7 +314,7 @@ def _engine_for(spec: EngineRunSpec) -> MinimalEngine:
     would be running a different contract.
     """
     descriptor = get_engine(
-        list_engines(packaged_descriptor_path()),
+        box_descriptors(),
         spec.definition.engine_id,
         spec.definition.engine_version,
     )
@@ -809,12 +899,19 @@ def main(argv: Sequence[str] | None = None, **overrides: Any) -> int:
         help="check the image without a run: print ok and exit 0",
     )
     parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument(
+        "--print-coding-tool",
+        metavar="NAME",
+        help="print a known ACP coding tool's settings file and exit",
+    )
     # The harness itself, as the entry point's child (``seal.supervise``); never typed by a person.
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(RELEASE_FLAG, type=int, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.print_coding_tool:
+        return print_coding_tool(args.print_coding_tool)
 
     import asyncio
 
