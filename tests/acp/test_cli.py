@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from oaf_engines.acp.cli import AcpCli
+from oaf_engines.acp.cli import SAVE_NOTE, AcpCli
 from oaf_engines.acp.settings import AcpTool, known_tool_path, known_tools, load_tool
 from oaf_engines.coding.cli import CliInvocation, CliRefused, CodingCli
 from oaf_engines.coding.toolset_server import SERVER_NAME, TOOLSET_SERVER_MODULE
@@ -64,7 +64,7 @@ def test_the_environment_is_built_not_inherited(tool: AcpTool, tmp_path: Path) -
     assert inv.env["XDG_CONFIG_HOME"].startswith(str(session.home))
     assert inv.argv == ("qwen", "--acp")
     assert inv.cwd == session.workspace
-    assert inv.stdin == "task"
+    assert inv.stdin == f"{SAVE_NOTE}\n\ntask"
 
 
 _REFUSALS = [
@@ -158,7 +158,9 @@ async def test_a_repair_turn_loads_the_first_session(tool: AcpTool, tmp_path: Pa
     session = make_session(tmp_path)
     cli.tool_server_file(tmp_path, socket_path="/run/t.sock")
     await cli.launch(cli.invocation(session, stdin="t", resume=False))
-    await cli.launch(cli.invocation(session, stdin="fix it", resume=True))
+    repair = cli.invocation(session, stdin="fix it", resume=True)
+    assert repair.stdin == "fix it", "the loaded session has the note already"
+    await cli.launch(repair)
     assert [c["load_session"] for c in opener.calls] == [None, "tool-ses-42"]
 
 

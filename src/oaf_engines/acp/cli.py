@@ -94,6 +94,15 @@ def _empty(home: Path, keep: tuple[str, ...] = ()) -> None:
             shutil.rmtree(entry)
 
 
+#: Sent to every new session after the agent's instructions. Writing a file does not give it to the
+#: person; a tool that assumes it does ends the run with nothing saved.
+SAVE_NOTE = (
+    "Writing a file does not save it for the person you are working for. A file is saved only "
+    "when you call the save_artifact tool on it. Never say a file is saved unless that call "
+    "succeeded."
+)
+
+
 class AcpCli:
     """``CodingCli`` for one ACP tool. See the module docstring. ``opener`` starts the tool (a test
     passes its own); ``python`` is the interpreter the tool-server entry names."""
@@ -174,14 +183,15 @@ class AcpCli:
             raise CliRefused(f"the tool server file could not be read: {err}") from err
         servers = [s for s in data.get("mcpServers", []) if isinstance(s, dict)]
         # ACP has no system prompt, so a new session gets the agent's instructions first in its one
-        # prompt. A repaired session was loaded with them already.
-        if not resume and session.system_prompt_file is not None:
-            try:
-                system = session.system_prompt_file.read_text("utf-8").strip()
-            except OSError as err:
-                raise CliRefused(f"the agent's instructions could not be read: {err}") from err
-            if system:
-                stdin = f"{system}\n\n{stdin}"
+        # prompt, then the save note. A repaired session was loaded with them already.
+        if not resume:
+            system = ""
+            if session.system_prompt_file is not None:
+                try:
+                    system = session.system_prompt_file.read_text("utf-8").strip()
+                except OSError as err:
+                    raise CliRefused(f"the agent's instructions could not be read: {err}") from err
+            stdin = "\n\n".join(part for part in (system, SAVE_NOTE, stdin) if part)
         invocation = CliInvocation(
             argv=self.tool.command, env=env, cwd=session.workspace, stdin=stdin
         )
