@@ -80,7 +80,9 @@ echo "coding_tool_live: the key is in $key_lines log lines"
 if [ "$rc" = 0 ] && grep -q "1 passed" "$log" && [ "$key_lines" = 0 ]; then
   out PASS
 else
-  grep -E '^log:' "$log" | tail -25
+  # The log is removed with the build directory, so its tail is printed here. The key was
+  # counted above; a line holding it is never printed.
+  grep -vF -- "$OAF_LIVE_KEY" "$log" | tail -60
   out "FAIL -- see the lines above (pytest exit $rc, key in $key_lines log lines)"
   exit 1
 fi
