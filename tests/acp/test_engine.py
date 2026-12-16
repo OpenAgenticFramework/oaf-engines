@@ -12,6 +12,7 @@ from oaf_kernel.contracts.m07_engines import BoxRoute, EngineRunSpec, LimitReach
 from oaf_kernel.fakes.m07_engines import FakeInputSource
 
 from oaf_engines.acp.engine import NO_TOOL, AcpEngine
+from oaf_engines.acp.cli import SAVE_NOTE
 from oaf_engines.acp.settings import TOOL_ENV, AcpTool
 from tests.acp.conftest import fake_tool
 from tests.coding.provider import mock_provider
@@ -114,6 +115,35 @@ async def test_the_agents_instructions_reach_the_tool_before_the_task(tmp_path: 
     text = "\n".join(b["text"] for b in prompts[0]["params"]["prompt"] if b.get("type") == "text")
     assert "Write notes.txt saying ready." in text
     assert text.index("Write notes.txt saying ready.") == 0
+
+
+def _prompt_text(record: Path) -> str:
+    sent = [json.loads(line) for line in record.read_text().splitlines()]
+    prompts = [m for m in sent if m.get("method") == "session/prompt"]
+    assert len(prompts) == 1
+    return "\n".join(b["text"] for b in prompts[0]["params"]["prompt"] if b.get("type") == "text")
+
+
+async def test_the_tool_is_told_a_file_is_saved_only_by_save_artifact(tmp_path: Path) -> None:
+    # A tool that writes a file and says it is saved leaves the person with nothing: only the
+    # platform's save_artifact stores it. Seen live: the tool claimed "registered as artifacts".
+    record = tmp_path / "record.jsonl"
+    tool = fake_tool(tmp_path, {"steps": [{"say": "done"}], "record": str(record)})
+    spec = acp_spec(tool, _workspace(tmp_path), agent={"prompt": "Write notes.txt saying ready."})
+    outcome, _ = await _run(build(tool), spec)
+    assert outcome.outcome == "finished", outcome
+    text = _prompt_text(record)
+    assert SAVE_NOTE in text
+    assert text.index("Write notes.txt saying ready.") < text.index(SAVE_NOTE)
+
+
+async def test_the_save_note_is_sent_when_the_agent_has_no_instructions(tmp_path: Path) -> None:
+    record = tmp_path / "record.jsonl"
+    tool = fake_tool(tmp_path, {"steps": [{"say": "done"}], "record": str(record)})
+    spec = acp_spec(tool, _workspace(tmp_path), agent={"prompt": ""})
+    outcome, _ = await _run(build(tool), spec)
+    assert outcome.outcome == "finished", outcome
+    assert SAVE_NOTE in _prompt_text(record)
 
 
 async def test_the_step_limit_ends_the_run(tmp_path: Path) -> None:
