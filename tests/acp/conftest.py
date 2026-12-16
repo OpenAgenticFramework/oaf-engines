@@ -85,5 +85,6 @@ def fake_tool(
         },
         allow_kinds=FAKE_ALLOW,
         refuse_paths=(".fake-acp",),
+        session_paths=(".fake-sessions",),
         licence="Apache-2.0",
     )
