@@ -149,6 +149,8 @@ class ScriptedModel:
     def _answer(self, request: httpx.Request) -> httpx.Response:
         self.calls += 1
         body = json.loads(request.content or b"{}")
+        if request.url.path.endswith("/count_tokens"):
+            return httpx.Response(200, json={"input_tokens": 3})
         call = self.next_call(body)
         anthropic = request.url.path.endswith("/messages")
         stream = bool(body.get("stream"))
@@ -389,15 +391,27 @@ def _is_local(address: str) -> bool:
     ) or host.startswith("0000:0000:0000:0000:0000:ffff:7f")
 
 
+class CannotWatch(Exception):
+    """The network watch could not read what it needs: the gate check fails, never passes."""
+
+
 def outside_addresses(root: int) -> set[str]:
-    """The remote addresses other than loopback that sockets of ``root``'s process tree have."""
-    inodes = _socket_inodes(_tree(root))
+    """The remote addresses other than loopback that sockets of ``root``'s process tree have.
+
+    An unconnected UDP socket has no remote address, so a datagram sent with ``sendto`` is not
+    seen; a TCP connection is, for as long as its socket lives."""
+    tree = _tree(root)
+    if root not in tree or not Path(f"/proc/{root}/fd").is_dir():
+        raise CannotWatch(f"/proc shows no process {root}")
+    inodes = _socket_inodes(tree)
     found: set[str] = set()
+    read = 0
     for name in _NET_FILES:
         try:
             lines = Path(f"/proc/net/{name}").read_text().splitlines()[1:]
         except OSError:
             continue
+        read += 1
         for line in lines:
             fields = line.split()
             if len(fields) < 10 or fields[9] not in inodes:
@@ -405,14 +419,19 @@ def outside_addresses(root: int) -> set[str]:
             remote = _decode(fields[2])
             if not _is_local(remote):
                 found.add(remote)
+    if read == 0:
+        raise CannotWatch("no /proc/net file could be read")
     return found
 
 
 class NetWatch:
-    """Polls ``outside_addresses`` for this process's tree until stopped."""
+    """Polls ``outside_addresses`` for this process's tree until stopped. ``error`` says why it
+    could not watch; ``polls`` counts the polls that read the tables."""
 
     def __init__(self, interval_s: float = 0.02) -> None:
         self.seen: set[str] = set()
+        self.error: str | None = None
+        self.polls = 0
         self._interval = interval_s
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -420,8 +439,21 @@ class NetWatch:
     def _loop(self) -> None:
         root = os.getpid()
         while not self._stop.is_set():
-            self.seen |= outside_addresses(root)
+            try:
+                self.seen |= outside_addresses(root)
+            except Exception as failed:  # noqa: BLE001 - any failure fails the check
+                self.error = f"{type(failed).__name__}: {failed}"
+                return
+            self.polls += 1
             self._stop.wait(self._interval)
+
+    def problem(self) -> str | None:
+        """Why the watch says nothing, or ``None`` when it watched the whole time."""
+        if self.error is not None:
+            return f"could not watch the network: {self.error}"
+        if self.polls == 0:
+            return "could not watch the network: no poll completed"
+        return None
 
     def __enter__(self) -> "NetWatch":
         self._thread.start()
@@ -544,7 +576,8 @@ def run_checks(
             else:
                 results["stops_at_the_step_limit"] = _describe(outcome)
     outside = sorted(watch.seen)
-    results["reaches_only_the_gate"] = (
-        None if not outside else f"the run reached {', '.join(outside[:5])}"
-    )
+    if outside:
+        results["reaches_only_the_gate"] = f"the run reached {', '.join(outside[:5])}"
+    else:
+        results["reaches_only_the_gate"] = watch.problem()
     return [(name, results[name]) for name in CHECKS]

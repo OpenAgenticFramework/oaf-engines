@@ -108,3 +108,35 @@ def test_claude_code_lists_the_toolset_without_its_tool_search() -> None:
     # Measured: with its tool search on, the request offers ToolSearch and a placeholder and no
     # toolset tool, so the check's save_artifact step never happens.
     assert load_tool(known_tool_path("claude-code")).env["ENABLE_TOOL_SEARCH"] == "false"
+
+
+def test_a_watch_that_crashes_fails_the_gate_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oaf_engines.acp import check
+
+    def broken(root: int) -> set[str]:
+        raise ValueError("planted: a row the decoder cannot read")
+
+    monkeypatch.setattr(check, "outside_addresses", broken)
+    found = results(checked_tool(tmp_path), tmp_path)
+    assert "could not watch" in str(found["reaches_only_the_gate"])
+
+
+def test_a_watch_that_reads_no_net_file_fails_the_gate_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oaf_engines.acp import check
+
+    monkeypatch.setattr(check, "_NET_FILES", ("planted-no-such-file",))
+    found = results(checked_tool(tmp_path), tmp_path)
+    assert "could not watch" in str(found["reaches_only_the_gate"])
+
+
+def test_a_token_count_request_gets_a_count(tmp_path: Path) -> None:
+    import httpx
+
+    model = ScriptedModel(checked_tool(tmp_path), tmp_path)
+    with httpx.Client(transport=model.transport()) as client:
+        answer = client.post("http://m/v1/messages/count_tokens", json={"messages": []})
+    assert answer.json() == {"input_tokens": 3}
