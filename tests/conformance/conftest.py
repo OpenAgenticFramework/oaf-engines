@@ -91,9 +91,24 @@ ENGINE_A_DEFERRED: dict[str, Deferred] = {
 
 ENGINE_A_DEFERRED_COUNT = 10
 
+#: The ACP engine's (oaf-engines#41) deselected names: engine A's ten, for the same reasons, and
+#: one more. ACP reports no token counts, so the engine cannot carry them on
+#: ``run.engine.finished``; the gate still sends each call's counts on ``run.llm_call.completed``,
+#: and the half of the test that holds is the unknown one.
+ACP_DEFERRED: dict[str, Deferred] = {
+    **ENGINE_A_DEFERRED,
+    "test_finished_carries_usage_or_unknown": Deferred(
+        "ACP coding tools (oaf-engines#41)",
+        "ACP reports no token counts: a run's usage is unknown, never a guessed number.",
+    ),
+}
+
+ACP_DEFERRED_COUNT = 11
+
 _DEFERRED_BY_CLASS = {
     "TestM07EngineOnMinimal": PHASE_3_DEFERRED,
     "TestM07EngineOnEngineA": ENGINE_A_DEFERRED,
+    "TestM07EngineOnAcp": ACP_DEFERRED,
 }
 
 

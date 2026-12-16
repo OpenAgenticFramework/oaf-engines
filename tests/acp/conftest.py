@@ -39,3 +39,45 @@ def make_session(tmp_path: Path, **kw: object) -> CliSession:
 @pytest.fixture
 def session(tmp_path: Path) -> CliSession:
     return make_session(tmp_path)
+
+
+# --- a fake ACP tool, for runs of the whole engine ----------------------------------------------
+
+import json  # noqa: E402
+import sys  # noqa: E402
+from typing import Any  # noqa: E402
+
+from oaf_engines.acp.settings import AcpTool  # noqa: E402
+
+FAKE_AGENT = str(Path(__file__).with_name("fake_agent.py"))
+FAKE_ALLOW = frozenset({"read", "edit", "delete", "move", "search", "execute", "think"})
+
+
+def fake_tool(
+    script_dir: Path,
+    script: dict[str, Any],
+    *,
+    protocol: str = "openai_chat",
+    name: str = "fake-acp",
+) -> AcpTool:
+    """A settings file for ``fake_agent.py`` playing ``script``, pointed at the gate."""
+    script_file = script_dir / f"{name}-script.json"
+    script_file.write_text(json.dumps(script), "utf-8")
+    return AcpTool(
+        name=name,
+        version="0.1.0",
+        package="fake-acp",
+        command=(sys.executable, FAKE_AGENT),
+        version_command=(sys.executable, FAKE_AGENT, "--version"),
+        protocol=protocol,  # type: ignore[arg-type]
+        env={
+            "FAKE_ACP_SCRIPT": str(script_file),
+            "FAKE_BASE_URL": "{gate_url}",
+            "FAKE_KEY": "{token}",
+            "FAKE_MODEL": "{model}",
+            "FAKE_PROTOCOL": protocol,
+        },
+        allow_kinds=FAKE_ALLOW,
+        refuse_paths=(".fake-acp",),
+        licence="Apache-2.0",
+    )
