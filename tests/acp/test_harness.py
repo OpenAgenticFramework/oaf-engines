@@ -166,3 +166,25 @@ def test_print_descriptor_without_a_tool_is_a_usage_error(
     monkeypatch.delenv(TOOL_ENV, raising=False)
     assert main(["--print-coding-tool-descriptor"]) == EXIT_USAGE
     assert "no coding tool is installed" in capsys.readouterr().err
+
+
+def test_check_without_a_tool_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(TOOL_ENV, raising=False)
+    assert main(["--check-coding-tool"]) == EXIT_USAGE
+    assert "no coding tool is installed" in capsys.readouterr().err
+
+
+def test_check_prints_each_result_and_fails_on_any(
+    fake_tool_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from oaf_engines.acp import check
+
+    monkeypatch.setattr(
+        check, "run_checks", lambda tool, workdir: [("edits_a_file", None), ("x", "it broke")]
+    )
+    assert main(["--check-coding-tool"]) == EXIT_SOFTWARE
+    assert capsys.readouterr().out.splitlines() == ["ok edits_a_file", "FAIL x: it broke"]
+    monkeypatch.setattr(check, "run_checks", lambda tool, workdir: [("edits_a_file", None)])
+    assert main(["--check-coding-tool"]) == EXIT_OK

@@ -237,6 +237,29 @@ def print_coding_tool_descriptor() -> int:
     return EXIT_OK
 
 
+def check_coding_tool() -> int:
+    """Run this image's tool against a scripted model (``acp.check``) and print each check's
+    result, ``ok <name>`` or ``FAIL <name>: <why>``. Exit 0 only when every check passed."""
+    from oaf_engines.acp import check
+    from oaf_engines.acp.settings import installed_tool
+
+    tool = installed_tool()
+    if tool is None:
+        _say("no coding tool is installed in this image")
+        return EXIT_USAGE
+    if tool.check_write is None:
+        _say(f"{tool.name}'s settings file names no check_write, so it cannot be checked")
+        return EXIT_USAGE
+    workdir = Path(tempfile.mkdtemp(prefix="oaf-check-"))
+    try:
+        results = check.run_checks(tool, workdir=workdir)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    for name, why in results:
+        print(f"ok {name}" if why is None else f"FAIL {name}: {why}", flush=True)
+    return EXIT_OK if all(why is None for _, why in results) else EXIT_SOFTWARE
+
+
 def self_test() -> int:
     """Everything the image can check about itself without a run, a network or a credential.
 
@@ -923,6 +946,11 @@ def main(argv: Sequence[str] | None = None, **overrides: Any) -> int:
         action="store_true",
         help="print this image's coding tool as an engines.json entry and exit",
     )
+    parser.add_argument(
+        "--check-coding-tool",
+        action="store_true",
+        help="run this image's coding tool against a scripted model and exit",
+    )
     # The harness itself, as the entry point's child (``seal.supervise``); never typed by a person.
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(RELEASE_FLAG, type=int, default=None, help=argparse.SUPPRESS)
@@ -931,6 +959,8 @@ def main(argv: Sequence[str] | None = None, **overrides: Any) -> int:
         return self_test()
     if args.print_coding_tool:
         return print_coding_tool(args.print_coding_tool)
+    if args.check_coding_tool:
+        return check_coding_tool()
     if args.print_coding_tool_descriptor:
         return print_coding_tool_descriptor()
 

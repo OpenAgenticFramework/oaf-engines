@@ -31,6 +31,7 @@ __all__ = [
     "PLACEHOLDERS",
     "TOOL_ENV",
     "AcpTool",
+    "CheckWrite",
     "installed_tool",
     "known_tool_path",
     "known_tools",
@@ -49,6 +50,17 @@ _TOOLS_DIR = Path(__file__).parent / "tools"
 
 def _unknown_placeholders(text: str) -> set[str]:
     return {name for name in _PLACEHOLDER.findall(text) if name not in PLACEHOLDERS}
+
+
+class CheckWrite(BaseModel):
+    """How the tool writes a file, for ``--check-coding-tool``: its write tool's name and the
+    arguments that take the path and the content."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tool: str = Field(min_length=1)
+    path_arg: str = Field(min_length=1)
+    content_arg: str = Field(min_length=1)
 
 
 class AcpTool(BaseModel):
@@ -72,6 +84,8 @@ class AcpTool(BaseModel):
     #: session in a new process. A tool naming none cannot be repaired.
     session_paths: tuple[str, ...] = ()
     licence: str = Field(min_length=1)
+    #: How the tool writes a file; ``--check-coding-tool`` needs it.
+    check_write: CheckWrite | None = None
 
     @field_validator("env")
     @classmethod

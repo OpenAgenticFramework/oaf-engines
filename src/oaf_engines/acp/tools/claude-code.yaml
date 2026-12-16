@@ -30,3 +30,8 @@ allow_kinds: [read, edit, delete, move, search, execute, think, other]
 # Project settings can set hooks, a key helper and another base URL; .mcp.json adds tool servers.
 refuse_paths: [.claude, .mcp.json]
 login_paths: [.claude/.credentials.json]
+# How the tool writes a file, for the check run before the tool is listed.
+check_write:
+  tool: Write
+  path_arg: file_path
+  content_arg: content
