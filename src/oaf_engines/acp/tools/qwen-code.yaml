@@ -29,7 +29,9 @@ home_files:
       "privacy": {"usageStatisticsEnabled": false},
       "telemetry": {"enabled": false}
     }
-allow_kinds: [read, edit, delete, move, search, execute, think]
+# "other" is how the tool labels a call of the platform toolset (and its own minor tools); "fetch"
+# is never allowed, and the box reaches nothing but the step gate anyway.
+allow_kinds: [read, edit, delete, move, search, execute, think, other]
 # Project settings can add tool servers, hooks and providers; a project .env can set variables the
 # engine did not.
 refuse_paths: [.qwen, .env]
