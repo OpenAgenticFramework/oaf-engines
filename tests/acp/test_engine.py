@@ -11,8 +11,8 @@ import pytest
 from oaf_kernel.contracts.m07_engines import BoxRoute, EngineRunSpec, LimitReached
 from oaf_kernel.fakes.m07_engines import FakeInputSource
 
-from oaf_engines.acp.engine import NO_TOOL, AcpEngine
 from oaf_engines.acp.cli import SAVE_NOTE
+from oaf_engines.acp.engine import NO_TOOL, AcpEngine
 from oaf_engines.acp.settings import TOOL_ENV, AcpTool
 from tests.acp.conftest import fake_tool
 from tests.coding.provider import mock_provider
