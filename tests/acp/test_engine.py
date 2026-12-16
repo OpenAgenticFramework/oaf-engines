@@ -133,8 +133,9 @@ async def test_the_tool_is_told_a_file_is_saved_only_by_save_artifact(tmp_path: 
     outcome, _ = await _run(build(tool), spec)
     assert outcome.outcome == "finished", outcome
     text = _prompt_text(record)
-    assert SAVE_NOTE in text
+    assert text.count(SAVE_NOTE) == 1
     assert text.index("Write notes.txt saying ready.") < text.index(SAVE_NOTE)
+    assert text.endswith(f"{SAVE_NOTE}\n\nWhat is 2+2?"), "the note goes before the task"
 
 
 async def test_the_save_note_is_sent_when_the_agent_has_no_instructions(tmp_path: Path) -> None:
