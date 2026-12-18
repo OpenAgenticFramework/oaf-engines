@@ -334,18 +334,38 @@ async def test_an_output_cap_the_gate_cannot_read_as_a_count_is_refused(asked: A
     assert len(g.seen) == 1 and g.markers == [1]
 
 
-@pytest.mark.parametrize("asked", [1, OUTPUT_CAP - 1, OUTPUT_CAP, None])
+@pytest.mark.parametrize("asked", [1, OUTPUT_CAP - 1, OUTPUT_CAP])
 async def test_a_call_at_or_under_the_runs_output_cap_is_forwarded(asked: Any) -> None:
     """The control, and it asserts what a success produces rather than the absence of an error: the
     call reaches the upstream, takes its step and is recorded. The cap itself is allowed -- the
-    limit is what a call may ask for, not one less -- and ``None`` means the body named no cap, so
-    the provider's own default applies and there is nothing here to refuse.
+    limit is what a call may ask for, not one less.
     """
     async with Gate(OPENAI_CHAT) as g:
         assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": asked}) == 200
     assert g.gate.refused_output_caps == []
     assert len(g.seen) == 1 and g.markers == [1]
     assert g.seen[0]["body"]["max_tokens"] == asked
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
+@pytest.mark.parametrize("body", [{}, {"max_tokens": None}], ids=["absent", "null"])
+async def test_a_call_naming_no_output_cap_at_all_is_refused(
+    protocol: GateProtocol, body: dict[str, Any]
+) -> None:
+    """Leaving the field out -- or naming it ``null`` -- reaches the same unbounded answer as
+    setting it high, because the provider then applies **its own** default rather than the run's.
+    So it is refused, for a different reason and in different words from an over-cap call.
+
+    Measured against opencode 1.19.6: every call it makes carries ``max_tokens``, the agent's own
+    cap or its ceiling of 32000 when the agent declared none, so this refusal is not on engine A's
+    path. It bounds a call the agent's shell posted to the gate itself.
+    """
+    async with Gate(protocol) as g:
+        assert await g.post(protocol.call_path) == 200
+        assert await g.post(protocol.call_path, extra=body, drop_cap=True) == 400
+    assert g.gate.refused_output_caps == [None]
+    assert len(g.seen) == 1, "a call naming no output cap was forwarded"
+    assert g.markers == [1] and len(g.gate.calls) == 1
 
 
 async def test_the_output_cap_check_fails_without_the_gates_guard() -> None:

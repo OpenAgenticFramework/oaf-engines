@@ -46,9 +46,12 @@ What the gate adds is the harness's step rule, the same as the minimal engine's:
 * **No call over the run's output cap.** A model call may ask for at most the run's output-token
   limit: the agent's own ``max_tokens`` when it declares one, and the CLI's ``output_ceiling`` when
   it does not (``coding.adapter.run_output_cap``). A call asking for more, or asking with a value
-  that is not a whole number, is refused locally and never forwarded. ``max_spend`` is optional and
-  defaults to ``None``, so without this an uncapped run has no token brake and no spending one
-  either, and the step count is the only thing between a run and the provider's bill. The cap is
+  that is not a whole number, is refused locally and never forwarded, and so is a call that names
+  no cap at all -- the provider would then apply its own default, which is not the run's, so
+  leaving the field out reaches the same unbounded answer as setting it high. ``max_spend`` is
+  optional and defaults to ``None``, so without this an uncapped run has no token brake and no
+  spending one either, and the step count is the only thing between a run and the provider's
+  bill. The cap is
   enforced at **every** field the protocol declares (``output_cap_fields``), not at the one our CLI
   sends: the body is forwarded byte for byte, so a field the gate does not read still reaches the
   provider and is still honoured: OpenAI accepts ``max_tokens`` and ``max_completion_tokens`` both.
@@ -343,9 +346,8 @@ class ModelGate:
         is forwarded byte for byte and read by the provider anyway, so "I could not tell what this
         asks for" has to refuse rather than pass.
 
-        An empty ``asked`` is allowed. It means the body named no cap, and then the provider
-        applies its own default rather than anything this agent chose -- a separate question from
-        this guard's, and one the pinned model's own limit answers.
+        An empty ``asked`` is handled by the caller, not here: a call naming no cap at all is
+        refused for a different reason and says so in different words.
         """
         for value in asked:
             if isinstance(value, bool) or not isinstance(value, int):
@@ -460,7 +462,24 @@ class ModelGate:
                 "another number",
             )
             return
-        over = self._output_cap_refused(self._protocol.output_caps_asked(parsed))
+        caps = self._protocol.output_caps_asked(parsed)
+        if is_call and not caps:
+            # Named no cap, or named it ``null``. The provider then applies its OWN default, which
+            # is not the run's -- so forwarding this is the same unbounded answer the over-cap
+            # refusal below exists to prevent, reached by leaving the field out instead of setting
+            # it high. ``max_tokens`` is required by the messages API and optional on the chat one,
+            # so on that protocol this is the whole of the hole. Recorded as ``None``: the body
+            # named no number, which is what an explicit ``null`` says too.
+            self.refused_output_caps.append(None)
+            await _answer_error(
+                writer,
+                400,
+                "invalid_request_error",
+                "a model call must name the output tokens it wants, so it can be held to the "
+                "run's limit; this one named none",
+            )
+            return
+        over = self._output_cap_refused(caps)
         if is_call and over is not _ALLOWED:
             self.refused_output_caps.append(over)
             await _answer_error(

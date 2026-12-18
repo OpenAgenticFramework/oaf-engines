@@ -97,11 +97,19 @@ class Gate:
         method: str = "POST",
         credential: str | None = None,
         extra: dict[str, Any] | None = None,
+        drop_cap: bool = False,
     ) -> int:
-        """One request to the gate; answers its status. The whole answer is read and dropped."""
+        """One request to the gate; answers its status. The whole answer is read and dropped.
+
+        ``drop_cap`` takes the output cap out of the body **before** ``extra`` is applied, so a test
+        can send a call that names none at all, or names it ``null``.
+        """
         port = int(self.gate.url.rsplit(":", 1)[1])
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        fields = {"model": model, "max_tokens": 8, "messages": [], **(extra or {})}
+        base: dict[str, Any] = {"model": model, "max_tokens": 8, "messages": []}
+        if drop_cap:
+            del base["max_tokens"]
+        fields = {**base, **(extra or {})}
         body = json.dumps(fields).encode()
         head = (
             f"{method} {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n"

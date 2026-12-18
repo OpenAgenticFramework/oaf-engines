@@ -221,7 +221,9 @@ async def test_a_403_that_is_not_the_spend_refusal_is_an_ordinary_failed_call(an
     try:
         async with httpx.AsyncClient(trust_env=False) as client:
             response = await client.post(
-                f"{gate.url}/v1/messages", json={"model": MODEL}, headers={"x-api-key": CLI_TOKEN}
+                f"{gate.url}/v1/messages",
+                json={"model": MODEL, "max_tokens": 8},
+                headers={"x-api-key": CLI_TOKEN},
             )
     finally:
         await gate.close()
@@ -269,7 +271,9 @@ async def test_a_provider_that_cannot_be_reached_is_a_failed_call_after_its_step
     try:
         async with httpx.AsyncClient(trust_env=False) as client:
             response = await client.post(
-                f"{gate.url}/v1/messages", json={"model": MODEL}, headers={"x-api-key": CLI_TOKEN}
+                f"{gate.url}/v1/messages",
+                json={"model": MODEL, "max_tokens": 8},
+                headers={"x-api-key": CLI_TOKEN},
             )
     finally:
         await gate.close()
