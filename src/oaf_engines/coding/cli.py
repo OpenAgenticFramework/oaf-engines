@@ -142,9 +142,11 @@ class CodingCli(Protocol):
     @property
     def output_ceiling(self) -> int:
         """The most output tokens one model call of this CLI may ask for when the agent declares
-        no cap. The gate enforces ``min(agent's cap, this)`` and refuses a call asking for more --
-        it has to be enforced there and not here, because the CLI is in the box with the agent and
-        the gate is the only part of this that the agent's shell cannot reach."""
+        no cap. The gate enforces the agent's own cap when the agent declares one, and this only
+        when it does not -- never the smaller of the two, so an agent may legitimately ask for more
+        than this -- and refuses a call asking for more than whichever applies. It has to be
+        enforced there and not here, because the CLI is in the box with the agent and the gate is
+        the only part of this that the agent's shell cannot reach."""
         ...
 
     def tool_server_file(self, directory: Path, *, socket_path: str) -> Path:

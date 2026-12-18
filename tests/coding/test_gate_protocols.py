@@ -288,6 +288,24 @@ async def test_a_call_asking_for_one_answer_or_naming_none_is_forwarded(
 #: Every (protocol, field) pair the gate must enforce the run's output cap at, derived from the
 #: protocols themselves rather than typed out: a field added to ``output_cap_fields`` later is
 #: covered here without anybody remembering to add a case.
+#: What each protocol MUST declare as an output cap field, typed out rather than derived. The
+#: parametrised cases below are generated from ``output_cap_fields``, so a field REMOVED from that
+#: declaration takes its own test case away with it and the suite stays green while the bypass
+#: re-opens -- a derived case cannot witness its own deletion. This literal is what goes red.
+DECLARED_CAP_FIELDS = {
+    "anthropic_messages": {("max_tokens",)},
+    "openai_chat": {("max_tokens",), ("max_completion_tokens",)},
+}
+
+
+def test_every_protocol_still_declares_the_cap_fields_it_must() -> None:
+    """The declaration itself, against a hand-written expectation. Removing
+    ``max_completion_tokens`` from ``OPENAI_CHAT`` deletes the parametrised case that would have
+    caught it, so without this the whole suite passes while a caller sending that spelling walks
+    past the cap."""
+    assert {p.name: set(p.output_cap_fields) for p in PROTOCOLS} == DECLARED_CAP_FIELDS
+
+
 CAP_FIELDS = [(p, f) for p in PROTOCOLS for f in p.output_cap_fields]
 CAP_IDS = [f"{p.name}:{'.'.join(f)}" for p, f in CAP_FIELDS]
 
@@ -368,10 +386,14 @@ async def test_a_call_naming_no_output_cap_at_all_is_refused(
     assert g.markers == [1] and len(g.gate.calls) == 1
 
 
-async def test_the_output_cap_check_fails_without_the_gates_guard() -> None:
-    """The guard is load-bearing: with the gate's cap set high enough to admit it, the same call
-    this suite refuses is forwarded. So the refusals above are produced by the cap rule and not by
-    some other rule that happens to answer the same status."""
+async def test_the_same_call_is_forwarded_once_the_gates_cap_admits_it() -> None:
+    """A contrast control: with the gate's cap set high enough, the very call the tests above
+    refuse is forwarded. That is what shows those refusals come from the cap rule rather than from
+    the model or ``n`` rules, which answer the same status.
+
+    It does NOT show the guard is load-bearing, and it used to be named as though it did: the
+    call here is under the configured cap, so a gate with no cap check at all forwards it too and
+    this test stays green. Only a mutation sweep can witness the guard's absence."""
     async with Gate(OPENAI_CHAT, output_cap=OUTPUT_CAP * 1000) as g:
         assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": OUTPUT_CAP + 1}) == 200
     assert g.gate.refused_output_caps == []
