@@ -43,6 +43,19 @@ What the gate adds is the harness's step rule, the same as the minimal engine's:
   one at all, is its ``GateProtocol``'s (``coding.protocols``); a call asking for exactly one, or
   naming no number, is forwarded as any other.
 
+* **No call over the run's output cap.** A model call may ask for at most the run's output-token
+  limit: the agent's own ``max_tokens`` when it declares one, and the CLI's ``output_ceiling`` when
+  it does not (``coding.adapter.run_output_cap``). A call asking for more, or asking with a value
+  that is not a whole number, is refused locally and never forwarded, and so is a call that names
+  no cap at all -- the provider would then apply its own default, which is not the run's, so
+  leaving the field out reaches the same unbounded answer as setting it high. ``max_spend`` is
+  optional and defaults to ``None``, so without this an uncapped run has no token brake and no
+  spending one either, and the step count is the only thing between a run and the provider's
+  bill. The cap is
+  enforced at **every** field the protocol declares (``output_cap_fields``), not at the one our CLI
+  sends: the body is forwarded byte for byte, so a field the gate does not read still reaches the
+  provider and is still honoured: OpenAI accepts ``max_tokens`` and ``max_completion_tokens`` both.
+
 * **The broker's max-spend refusal ends the run at its limit** (oaf-runner#73). The broker answers
   a call over the run's ``max_spend`` ``403`` with the kernel error body
   ``broker.max_spend_reached``. The answer goes back to the CLI as it came; ``spend_hit`` tells the
@@ -87,6 +100,11 @@ __all__ = [
     "answer_usage",
     "validated_target",
 ]
+
+#: Answer of ``_output_cap_refused`` when every cap asked for is allowed. A sentinel rather than
+#: ``None``, because ``None`` is a value a body can carry and ``0`` is a cap a body can ask for:
+#: either would make "allowed" indistinguishable from one of the things being refused.
+_ALLOWED: Any = object()
 
 #: The largest request body the gate reads. A model call with a long context is a few megabytes.
 MAX_BODY_BYTES = 64 * 1024 * 1024
@@ -264,6 +282,7 @@ class ModelGate:
         upstream: str,
         model: str,
         budget: StepBudget,
+        output_cap: int,
         on_step: Callable[[int], Awaitable[None]],
         cli_token: SecretStr,
         broker_token: SecretStr,
@@ -277,6 +296,7 @@ class ModelGate:
         self._protocol = protocol
         self._model = model
         self._budget = budget
+        self._output_cap = output_cap
         self._on_step = on_step
         self._on_answered = on_answered
         self._http = httpx.AsyncClient(
@@ -294,6 +314,9 @@ class ModelGate:
         self.spend_hit = False
         #: Models the CLI named that are not the pinned one (refused, never forwarded).
         self.refused_models: list[str] = []
+        #: Output caps a call asked for that were over the run's own, or not a whole number at all
+        #: (refused, never forwarded), as the body gave them.
+        self.refused_output_caps: list[Any] = []
         #: Answer counts the CLI asked one call for that were not exactly one (refused, never
         #: forwarded), as the body gave them.
         self.refused_answers: list[Any] = []
@@ -313,6 +336,25 @@ class ModelGate:
         """Whether a call may name this model: **no silent model switch** (ADR 0001 rule 6). The
         one place that rule is enforced, as ``_step_allowed`` is for the step budget."""
         return bool(named == self._model)
+
+    def _output_cap_refused(self, asked: tuple[Any, ...]) -> Any:
+        """The first cap this call may not have, or ``_ALLOWED``.
+
+        Refused: a value over the run's cap, and a value that is not a whole number at all --
+        a string, a float, an object, or a ``bool``, which Python counts as an ``int`` and which
+        no provider reads as a token count. The gate does not coerce one: a body it cannot read
+        is forwarded byte for byte and read by the provider anyway, so "I could not tell what this
+        asks for" has to refuse rather than pass.
+
+        An empty ``asked`` is handled by the caller, not here: a call naming no cap at all is
+        refused for a different reason and says so in different words.
+        """
+        for value in asked:
+            if isinstance(value, bool) or not isinstance(value, int):
+                return value
+            if value > self._output_cap:
+                return value
+        return _ALLOWED
 
     def _answers_allowed(self, asked: Any) -> bool:
         """Whether a call may ask for this many answers: **one answer per step**. The one place
@@ -418,6 +460,34 @@ class ModelGate:
                 "invalid_request_error",
                 "a model call takes one step and may ask for one answer; this one asked for "
                 "another number",
+            )
+            return
+        caps = self._protocol.output_caps_asked(parsed)
+        if is_call and not caps:
+            # Named no cap, or named it ``null``. The provider then applies its OWN default, which
+            # is not the run's -- so forwarding this is the same unbounded answer the over-cap
+            # refusal below exists to prevent, reached by leaving the field out instead of setting
+            # it high. ``max_tokens`` is required by the messages API and optional on the chat one,
+            # so on that protocol this is the whole of the hole. Recorded as ``None``: the body
+            # named no number, which is what an explicit ``null`` says too.
+            self.refused_output_caps.append(None)
+            await _answer_error(
+                writer,
+                400,
+                "invalid_request_error",
+                "a model call must name the output tokens it wants, so it can be held to the "
+                "run's limit; this one named none",
+            )
+            return
+        over = self._output_cap_refused(caps)
+        if is_call and over is not _ALLOWED:
+            self.refused_output_caps.append(over)
+            await _answer_error(
+                writer,
+                400,
+                "invalid_request_error",
+                "a model call may ask for at most the run's output-token limit; this one asked "
+                "for more",
             )
             return
         if is_call and self.spend_hit:

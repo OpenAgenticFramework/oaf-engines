@@ -63,6 +63,12 @@ class GateProtocol:
     #: (``ModelGate._answers_allowed``): the gate takes one step per call, so a call generating
     #: five answers would be five answers for one step.
     answers_field: tuple[str, ...] | None
+    #: Every place this protocol's API lets a request cap the answer's output tokens. **All of
+    #: them**, not the one our CLI happens to send: the gate forwards the request body byte for
+    #: byte (``ModelGate._forward`` passes ``content=body``), so a field the gate does not read
+    #: still reaches the provider and is still honoured. OpenAI accepts two spellings, and a guard
+    #: reading one of them is bypassed by sending the other.
+    output_cap_fields: tuple[tuple[str, ...], ...]
     #: What this provider calls each token count.
     usage_names: UsageNames
     #: Where a streamed event keeps its usage object, by the event's ``type`` field. ``None`` as a
@@ -89,6 +95,14 @@ class GateProtocol:
         if self.answers_field is None:
             return None
         return _at(body, self.answers_field)
+
+    def output_caps_asked(self, body: Any) -> tuple[Any, ...]:
+        """Every output cap this request asks for, as the body gives them (any type: the gate
+        refuses anything that is not a whole number at or under the run's own cap). A field the
+        body does not carry is left out, so an empty tuple means it asked for no cap at all and
+        the provider's own default applies."""
+        found = [_at(body, field) for field in self.output_cap_fields]
+        return tuple(value for value in found if value is not None)
 
     def usage_of(self, raw: Any) -> dict[str, Any] | None:
         """``raw`` as M07's ``Usage`` fields, or ``None`` when it carries none."""
@@ -135,6 +149,8 @@ ANTHROPIC_MESSAGES = GateProtocol(
     model_field=("model",),
     # The messages API has no "give me several answers" parameter, so there is none to read.
     answers_field=None,
+    # This API has one spelling and requires it on every request.
+    output_cap_fields=(("max_tokens",),),
     usage_names=UsageNames(
         input_tokens=("input_tokens",),
         output_tokens=("output_tokens",),
@@ -157,6 +173,9 @@ OPENAI_CHAT = GateProtocol(
     model_field=("model",),
     # ``n`` asks the provider for several answers to one request, billed and generated per answer.
     answers_field=("n",),
+    # ``max_completion_tokens`` is this API's current name for the cap and ``max_tokens`` the
+    # older one; the provider still honours both, so the gate reads both.
+    output_cap_fields=(("max_tokens",), ("max_completion_tokens",)),
     usage_names=UsageNames(
         input_tokens=("prompt_tokens",),
         output_tokens=("completion_tokens",),

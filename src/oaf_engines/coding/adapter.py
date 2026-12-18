@@ -127,6 +127,7 @@ __all__ = [
     "MAX_ARTIFACT_BYTES",
     "PENDING_ACTION_KIND",
     "CodingCliEngine",
+    "run_output_cap",
     "WorkdirFactory",
     "new_workdir",
 ]
@@ -176,6 +177,18 @@ class _CliRun:
         self.exit_code: int | None = None
         self.stderr_tail = ""
         self.foreign_key_source: str | None = None
+
+
+def run_output_cap(agent_cap: int | None, cli_ceiling: int) -> int:
+    """The most output tokens one model call of this run may ask for, which the gate enforces.
+
+    The agent's own cap when it declares one -- that number is the agent's decision and this is not
+    the place to second-guess it -- and the CLI's ceiling when it does not. An agent with no cap is
+    the case that needs a number at all: ``max_tokens`` and ``max_spend`` are both optional and both
+    default to ``None``, so without a ceiling here an uncapped run has no token brake and no
+    spending one either.
+    """
+    return cli_ceiling if agent_cap is None else agent_cap
 
 
 class CodingCliEngine(MinimalEngine):
@@ -299,6 +312,7 @@ class CodingCliEngine(MinimalEngine):
             upstream=route.base_url,
             model=model.model_name,
             budget=budget,
+            output_cap=run_output_cap(definition.model.max_tokens, self._cli.output_ceiling),
             on_step=lambda n: self._llm_started(sink, model, n),
             on_answered=lambda call: self._llm_answered(sink, model, call),
             cli_token=cli_token,

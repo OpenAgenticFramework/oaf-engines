@@ -26,6 +26,9 @@ UPSTREAM = "http://broker.test:8080/c/r-provider"
 #: The broker token: only the gate holds it. The CLI holds its own per-box token.
 TOKEN = "brk-PLANTED-7a1c0d4e9b55"
 CLI_TOKEN = "cli-PLANTED-5e4d3c2b1a09f8e7d6c5b4a3"
+#: The run's output-token limit in these fixtures. Above the 8 a fixture body asks for, so an
+#: ordinary call is forwarded, and small enough that a test can ask for more on purpose.
+OUTPUT_CAP = 64
 
 
 class Gate:
@@ -37,6 +40,7 @@ class Gate:
         protocol: GateProtocol = ANTHROPIC_MESSAGES,
         max_steps: int = 5,
         answers: Callable[[httpx.Request], httpx.Response] | None = None,
+        output_cap: int = OUTPUT_CAP,
     ) -> None:
         self.seen: list[dict[str, Any]] = []
         self.markers: list[int] = []
@@ -70,6 +74,7 @@ class Gate:
             upstream=UPSTREAM,
             model=MODEL,
             budget=self.budget,
+            output_cap=output_cap,
             on_step=on_step,
             on_answered=on_answered,
             cli_token=SecretStr(CLI_TOKEN),
@@ -92,11 +97,19 @@ class Gate:
         method: str = "POST",
         credential: str | None = None,
         extra: dict[str, Any] | None = None,
+        drop_cap: bool = False,
     ) -> int:
-        """One request to the gate; answers its status. The whole answer is read and dropped."""
+        """One request to the gate; answers its status. The whole answer is read and dropped.
+
+        ``drop_cap`` takes the output cap out of the body **before** ``extra`` is applied, so a test
+        can send a call that names none at all, or names it ``null``.
+        """
         port = int(self.gate.url.rsplit(":", 1)[1])
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        fields = {"model": model, "max_tokens": 8, "messages": [], **(extra or {})}
+        base: dict[str, Any] = {"model": model, "max_tokens": 8, "messages": []}
+        if drop_cap:
+            del base["max_tokens"]
+        fields = {**base, **(extra or {})}
         body = json.dumps(fields).encode()
         head = (
             f"{method} {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n"

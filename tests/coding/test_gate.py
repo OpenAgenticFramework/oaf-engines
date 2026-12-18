@@ -25,6 +25,8 @@ UPSTREAM = "http://broker.test:8080/c/r-provider"
 #: The broker token: only the gate holds it. The CLI holds its own per-box token.
 TOKEN = "brk-PLANTED-7a1c0d4e9b55"
 CLI_TOKEN = "cli-PLANTED-5e4d3c2b1a09f8e7d6c5b4a3"
+#: The run's output-token limit in these fixtures, above the 8 a fixture body asks for.
+OUTPUT_CAP = 64
 
 
 class Gate:
@@ -50,6 +52,7 @@ class Gate:
             upstream=UPSTREAM,
             model=MODEL,
             budget=self.budget,
+            output_cap=OUTPUT_CAP,
             on_step=on_step,
             cli_token=SecretStr(CLI_TOKEN),
             broker_token=SecretStr(TOKEN),
@@ -208,6 +211,7 @@ async def test_a_403_that_is_not_the_spend_refusal_is_an_ordinary_failed_call(an
         upstream=UPSTREAM,
         model=MODEL,
         budget=StepBudget(max_steps=3),
+        output_cap=OUTPUT_CAP,
         on_step=_no_marker,
         cli_token=SecretStr(CLI_TOKEN),
         broker_token=SecretStr(TOKEN),
@@ -217,7 +221,9 @@ async def test_a_403_that_is_not_the_spend_refusal_is_an_ordinary_failed_call(an
     try:
         async with httpx.AsyncClient(trust_env=False) as client:
             response = await client.post(
-                f"{gate.url}/v1/messages", json={"model": MODEL}, headers={"x-api-key": CLI_TOKEN}
+                f"{gate.url}/v1/messages",
+                json={"model": MODEL, "max_tokens": 8},
+                headers={"x-api-key": CLI_TOKEN},
             )
     finally:
         await gate.close()
@@ -255,6 +261,7 @@ async def test_a_provider_that_cannot_be_reached_is_a_failed_call_after_its_step
         upstream=UPSTREAM,
         model=MODEL,
         budget=StepBudget(max_steps=3),
+        output_cap=OUTPUT_CAP,
         on_step=on_step,
         cli_token=SecretStr(CLI_TOKEN),
         broker_token=SecretStr(TOKEN),
@@ -264,7 +271,9 @@ async def test_a_provider_that_cannot_be_reached_is_a_failed_call_after_its_step
     try:
         async with httpx.AsyncClient(trust_env=False) as client:
             response = await client.post(
-                f"{gate.url}/v1/messages", json={"model": MODEL}, headers={"x-api-key": CLI_TOKEN}
+                f"{gate.url}/v1/messages",
+                json={"model": MODEL, "max_tokens": 8},
+                headers={"x-api-key": CLI_TOKEN},
             )
     finally:
         await gate.close()
@@ -318,6 +327,7 @@ async def test_a_completed_call_is_reported_once_its_answer_passed_with_the_fina
         upstream=UPSTREAM,
         model=MODEL,
         budget=StepBudget(max_steps=5),
+        output_cap=OUTPUT_CAP,
         on_step=on_step,
         cli_token=SecretStr(CLI_TOKEN),
         broker_token=SecretStr(TOKEN),
@@ -375,6 +385,7 @@ async def test_the_final_counts_of_a_stream_longer_than_any_buffer_are_read() ->
         upstream=UPSTREAM,
         model=MODEL,
         budget=StepBudget(max_steps=5),
+        output_cap=OUTPUT_CAP,
         on_step=on_step,
         cli_token=SecretStr(CLI_TOKEN),
         broker_token=SecretStr(TOKEN),

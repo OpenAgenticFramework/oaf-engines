@@ -32,6 +32,7 @@ from typing import Any
 
 import httpx
 
+from oaf_engines.coding.cli import DEFAULT_OUTPUT_CEILING
 from oaf_engines.coding.toolset_server import ask_engine
 from oaf_engines.engine_a.cli import CliInvocation, CliProcess
 from tests.coding.provider import FAIL_FIELD, SPEND_FIELD
@@ -106,12 +107,17 @@ def _provider(config: dict[str, Any]) -> dict[str, Any]:
     """The one configured provider: its id, base URL, key and model."""
     providers = config["provider"]
     [(provider_id, provider)] = list(providers.items())
-    [(model_id, _)] = list(provider["models"].items())
+    [(model_id, model)] = list(provider["models"].items())
     return {
         "id": provider_id,
         "base_url": provider["options"]["baseURL"],
         "api_key": provider["options"]["apiKey"],
         "model": model_id,
+        # What the real CLI puts in each call's ``max_tokens``: the cap the engine wrote into this
+        # model's ``limit.output``, and its own ceiling when the agent declared none. Measured
+        # against opencode 1.19.6 -- an uncapped agent's three calls each carried 32000 -- and the
+        # fake has to carry it too, because the gate refuses a call that names no output limit.
+        "max_tokens": (model.get("limit") or {}).get("output") or DEFAULT_OUTPUT_CEILING,
     }
 
 
@@ -252,6 +258,7 @@ class FakeProcess:
             "messages": [{"role": "user", "content": "planted"}],
             "stream": True,
             "stream_options": {"include_usage": True},
+            "max_tokens": self.provider["max_tokens"],
         }
         if answers is not None:
             body["n"] = answers

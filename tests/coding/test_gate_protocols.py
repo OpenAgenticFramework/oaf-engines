@@ -30,7 +30,7 @@ from oaf_engines.coding.protocols import (
     OPENAI_CHAT,
     GateProtocol,
 )
-from tests.coding.gatekit import TOKEN, UPSTREAM, Gate
+from tests.coding.gatekit import OUTPUT_CAP, TOKEN, UPSTREAM, Gate
 
 PROTOCOLS = [ANTHROPIC_MESSAGES, OPENAI_CHAT]
 IDS = [p.name for p in PROTOCOLS]
@@ -283,6 +283,134 @@ async def test_a_call_asking_for_one_answer_or_naming_none_is_forwarded(
         assert await g.post(OPENAI_CHAT.call_path, extra=extra) == 200
     assert g.gate.refused_answers == []
     assert len(g.seen) == 1 and g.markers == [1]
+
+
+#: Every (protocol, field) pair the gate must enforce the run's output cap at, derived from the
+#: protocols themselves rather than typed out: a field added to ``output_cap_fields`` later is
+#: covered here without anybody remembering to add a case.
+#: What each protocol MUST declare as an output cap field, typed out rather than derived. The
+#: parametrised cases below are generated from ``output_cap_fields``, so a field REMOVED from that
+#: declaration takes its own test case away with it and the suite stays green while the bypass
+#: re-opens -- a derived case cannot witness its own deletion. This literal is what goes red.
+DECLARED_CAP_FIELDS = {
+    "anthropic_messages": {("max_tokens",)},
+    "openai_chat": {("max_tokens",), ("max_completion_tokens",)},
+}
+
+
+def test_every_protocol_still_declares_the_cap_fields_it_must() -> None:
+    """The declaration itself, against a hand-written expectation. Removing
+    ``max_completion_tokens`` from ``OPENAI_CHAT`` deletes the parametrised case that would have
+    caught it, so without this the whole suite passes while a caller sending that spelling walks
+    past the cap."""
+    assert {p.name: set(p.output_cap_fields) for p in PROTOCOLS} == DECLARED_CAP_FIELDS
+
+
+CAP_FIELDS = [(p, f) for p in PROTOCOLS for f in p.output_cap_fields]
+CAP_IDS = [f"{p.name}:{'.'.join(f)}" for p, f in CAP_FIELDS]
+
+
+@pytest.mark.parametrize(("protocol", "field"), CAP_FIELDS, ids=CAP_IDS)
+async def test_a_call_over_the_runs_output_cap_is_refused_at_every_field(
+    protocol: GateProtocol, field: tuple[str, ...]
+) -> None:
+    """A call may ask for at most the run's output-token limit, at **every** field this protocol's
+    API honours as a cap -- the gate forwards the request body byte for byte, so a field it does
+    not read reaches the provider and is honoured there. OpenAI accepts two spellings, so a guard
+    reading only ``max_tokens`` is bypassed by sending ``max_completion_tokens``.
+
+    This proves the gate enforces the cap at every field the protocol **declares**. That the
+    declaration names every field the provider honours is a separate claim, answered by reading
+    each provider's API rather than by this suite.
+    """
+    asked = OUTPUT_CAP + 1
+    async with Gate(protocol) as g:
+        # A good call first, so the "nothing was forwarded" assertion below is about this guard
+        # and not about an upstream that was never reached.
+        assert await g.post(protocol.call_path) == 200
+        assert await g.post(protocol.call_path, extra={field[0]: asked}) == 400
+    # refused_output_caps, not the status: a wrong model, an n of five and an over-cap call all
+    # answer 400 invalid_request_error, so the code alone cannot say which rule refused.
+    assert g.gate.refused_output_caps == [asked]
+    assert len(g.seen) == 1, "a call over the run's output cap was forwarded"
+    assert g.markers == [1] and len(g.gate.calls) == 1
+
+
+@pytest.mark.parametrize("asked", [OUTPUT_CAP + 1, OUTPUT_CAP * 100])
+async def test_an_output_cap_over_the_runs_is_refused(asked: int) -> None:
+    """A number the gate reads perfectly well and will not allow. Separate from the test below
+    because the cause is different: this one is a count the gate understands and rejects, that one
+    is a value it cannot read at all. They were one test, and its name claimed only the second."""
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path) == 200
+        assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": asked}) == 400
+    assert g.gate.refused_output_caps == [asked]
+    assert len(g.seen) == 1
+
+
+@pytest.mark.parametrize("asked", ["64", 64.0, True, {"n": 64}, [64]])
+async def test_an_output_cap_the_gate_cannot_read_as_a_count_is_refused(asked: Any) -> None:
+    """Anything that is not a whole number: a string, a float, a ``bool`` (which Python counts as an
+    ``int`` and no provider reads as a token count), an object, a list. Every value here is WITHIN
+    the cap if coerced, so the refusal cannot be the over-cap rule wearing this test's name.
+
+    The gate does not coerce one -- it cannot, because the body it could not read is forwarded byte
+    for byte and read by the provider anyway, so "I cannot tell what this asks for" has to refuse.
+    """
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path) == 200
+        assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": asked}) == 400
+    assert g.gate.refused_output_caps == [asked]
+    assert len(g.seen) == 1 and g.markers == [1]
+
+
+@pytest.mark.parametrize("asked", [1, OUTPUT_CAP - 1, OUTPUT_CAP])
+async def test_a_call_at_or_under_the_runs_output_cap_is_forwarded(asked: Any) -> None:
+    """The control, and it asserts what a success produces rather than the absence of an error: the
+    call reaches the upstream, takes its step and is recorded. The cap itself is allowed -- the
+    limit is what a call may ask for, not one less.
+    """
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": asked}) == 200
+    assert g.gate.refused_output_caps == []
+    assert len(g.seen) == 1 and g.markers == [1]
+    assert g.seen[0]["body"]["max_tokens"] == asked
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
+@pytest.mark.parametrize("body", [{}, {"max_tokens": None}], ids=["absent", "null"])
+async def test_a_call_naming_no_output_cap_at_all_is_refused(
+    protocol: GateProtocol, body: dict[str, Any]
+) -> None:
+    """Leaving the field out -- or naming it ``null`` -- reaches the same unbounded answer as
+    setting it high, because the provider then applies **its own** default rather than the run's.
+    So it is refused, for a different reason and in different words from an over-cap call.
+
+    Measured against opencode 1.19.6: every call it makes carries ``max_tokens``, the agent's own
+    cap or its ceiling of 32000 when the agent declared none, so this refusal is not on engine A's
+    path. It bounds a call the agent's shell posted to the gate itself.
+    """
+    async with Gate(protocol) as g:
+        assert await g.post(protocol.call_path) == 200
+        assert await g.post(protocol.call_path, extra=body, drop_cap=True) == 400
+    assert g.gate.refused_output_caps == [None]
+    assert len(g.seen) == 1, "a call naming no output cap was forwarded"
+    assert g.markers == [1] and len(g.gate.calls) == 1
+
+
+async def test_the_same_call_is_forwarded_once_the_gates_cap_admits_it() -> None:
+    """A contrast control: with the gate's cap set high enough, the very call the tests above
+    refuse is forwarded. That is what shows those refusals come from the cap rule rather than from
+    the model or ``n`` rules, which answer the same status.
+
+    It does NOT show the guard is load-bearing, and it used to be named as though it did: the
+    call here is under the configured cap, so a gate with no cap check at all forwards it too and
+    THIS test stays green. The rest of the file is not blind to that -- measured, neutering the
+    guard reddens ten tests here -- so it is only this control that cannot witness the absence."""
+    async with Gate(OPENAI_CHAT, output_cap=OUTPUT_CAP * 1000) as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": OUTPUT_CAP + 1}) == 200
+    assert g.gate.refused_output_caps == []
+    assert len(g.seen) == 1
 
 
 async def test_the_same_body_is_forwarded_on_a_protocol_that_has_no_such_field() -> None:

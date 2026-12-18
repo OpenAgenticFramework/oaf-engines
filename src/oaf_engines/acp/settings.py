@@ -25,7 +25,7 @@ import yaml
 from oaf_kernel.contracts.m07_engines import EngineDescriptor
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from oaf_engines.coding.cli import CliSession
+from oaf_engines.coding.cli import DEFAULT_OUTPUT_CEILING, CliSession
 
 __all__ = [
     "PLACEHOLDERS",
@@ -84,6 +84,10 @@ class AcpTool(BaseModel):
     #: session in a new process. A tool naming none cannot be repaired.
     session_paths: tuple[str, ...] = ()
     licence: str = Field(min_length=1)
+    #: What the gate bounds one call to when the agent declares no cap of its own. A tool whose
+    #: own ceiling is lower states it here; the default is the platform's
+    #: (``coding.cli.DEFAULT_OUTPUT_CEILING``), not a reading of any tool's internals.
+    output_ceiling: int = Field(default=DEFAULT_OUTPUT_CEILING, gt=0)
     #: How the tool writes a file; ``--check-coding-tool`` needs it.
     check_write: CheckWrite | None = None
 

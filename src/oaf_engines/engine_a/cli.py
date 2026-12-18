@@ -73,6 +73,7 @@ from pathlib import Path
 from typing import Any
 
 from oaf_engines.coding.cli import (
+    DEFAULT_OUTPUT_CEILING,
     ENV_PASSED,
     CliInvocation,
     CliLauncher,
@@ -87,6 +88,7 @@ from oaf_engines.engine_a.stream_map import StreamMapper
 
 __all__ = [
     "CLI_COMMAND",
+    "CLI_OUTPUT_CEILING",
     "CLI_PACKAGE",
     "CLI_VERSION",
     "ENV_PASSED",
@@ -119,6 +121,11 @@ __all__ = [
 #: image's third-party notice points at (``images/engine-a``).
 CLI_PACKAGE = "opencode-ai"
 CLI_VERSION = "1.19.6"
+#: What the gate bounds a call to when the agent declares no cap. opencode's own transform caps
+#: each request at the same number (``ProviderTransform.maxOutputTokens``), so for a call this CLI
+#: makes the gate's refusal is unreachable -- which is the point: the gate enforces it for calls
+#: the CLI did not make, from an agent's shell command posting to the gate directly.
+CLI_OUTPUT_CEILING = DEFAULT_OUTPUT_CEILING
 #: The command the package installs.
 CLI_COMMAND = "opencode"
 
@@ -435,6 +442,10 @@ class OpencodeCli:
     @property
     def key_source(self) -> str:
         return EXPECTED_KEY_SOURCE
+
+    @property
+    def output_ceiling(self) -> int:
+        return CLI_OUTPUT_CEILING
 
     def tool_server_file(self, directory: Path, *, socket_path: str) -> Path:
         return write_tool_servers(directory, python=self._python, socket_path=socket_path)
