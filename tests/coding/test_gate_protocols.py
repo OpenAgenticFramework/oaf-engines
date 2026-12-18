@@ -336,13 +336,25 @@ async def test_a_call_over_the_runs_output_cap_is_refused_at_every_field(
     assert g.markers == [1] and len(g.gate.calls) == 1
 
 
-@pytest.mark.parametrize(
-    "asked", [OUTPUT_CAP + 1, OUTPUT_CAP * 100, "64", 64.0, True, {"n": 64}, [64]]
-)
+@pytest.mark.parametrize("asked", [OUTPUT_CAP + 1, OUTPUT_CAP * 100])
+async def test_an_output_cap_over_the_runs_is_refused(asked: int) -> None:
+    """A number the gate reads perfectly well and will not allow. Separate from the test below
+    because the cause is different: this one is a count the gate understands and rejects, that one
+    is a value it cannot read at all. They were one test, and its name claimed only the second."""
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path) == 200
+        assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": asked}) == 400
+    assert g.gate.refused_output_caps == [asked]
+    assert len(g.seen) == 1
+
+
+@pytest.mark.parametrize("asked", ["64", 64.0, True, {"n": 64}, [64]])
 async def test_an_output_cap_the_gate_cannot_read_as_a_count_is_refused(asked: Any) -> None:
-    """Over the cap, and anything that is not a whole number: a string, a float, a ``bool`` (which
-    Python counts as an ``int`` and no provider reads as a token count), an object, a list. The
-    gate does not coerce one -- it cannot, because the body it could not read is forwarded byte
+    """Anything that is not a whole number: a string, a float, a ``bool`` (which Python counts as an
+    ``int`` and no provider reads as a token count), an object, a list. Every value here is WITHIN
+    the cap if coerced, so the refusal cannot be the over-cap rule wearing this test's name.
+
+    The gate does not coerce one -- it cannot, because the body it could not read is forwarded byte
     for byte and read by the provider anyway, so "I cannot tell what this asks for" has to refuse.
     """
     async with Gate(OPENAI_CHAT) as g:
@@ -393,7 +405,8 @@ async def test_the_same_call_is_forwarded_once_the_gates_cap_admits_it() -> None
 
     It does NOT show the guard is load-bearing, and it used to be named as though it did: the
     call here is under the configured cap, so a gate with no cap check at all forwards it too and
-    this test stays green. Only a mutation sweep can witness the guard's absence."""
+    THIS test stays green. The rest of the file is not blind to that -- measured, neutering the
+    guard reddens ten tests here -- so it is only this control that cannot witness the absence."""
     async with Gate(OPENAI_CHAT, output_cap=OUTPUT_CAP * 1000) as g:
         assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": OUTPUT_CAP + 1}) == 200
     assert g.gate.refused_output_caps == []
