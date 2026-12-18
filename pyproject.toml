@@ -166,7 +166,8 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # validation handler, which this engine's own reason line cannot distinguish. The measurement
 # behind it is on oaf-engines#49 and glue#76, not here: a pin comment cannot carry a field report
 # a reader of this file is able to check.
-# Now oaf-box main at f916c92: a step's items are stored by reference when the report would pass
+# Now oaf-box main at ce43c8d (v0.9.2): web.fetch returns a page's links (oaf-box#29, oaf/builtin 0.1.8).
+# Before it, f916c92: a step's items are stored by reference when the report would pass
 # the relay's 1 MiB cap (oaf-box#26), and oaf/assistant 0.21.3, recipes.find takes a long request
 # (oaf-box#27). oaf/builtin 0.1.7 unchanged. Before it,
 # 80d7043 (v0.9.0), which has the search and transcript tools (oaf/builtin 0.1.7). Before it,
@@ -226,7 +227,7 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # an "unknown outcome, check before retrying" result instead of ending the box, and every exit 70
 # writes its code and reason to the run log first. It pinned kernel 734d221, and the override below
 # put a84cbd4 (oaf-kernel#310, additive on 16c1ddf) in its place.
-oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "f916c9245e77c2749a1f47873e7a596c149b6b70" }
+oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "ce43c8de7336b030360210013478069896f0cbcc" }
 
 [tool.uv]
 # oaf-box pins oaf-kernel without this package's extras. Two git URLs for one package cannot both
