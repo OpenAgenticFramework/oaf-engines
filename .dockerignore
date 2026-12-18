@@ -1,0 +1,31 @@
+# What the build context does NOT need.
+#
+# Both images built from this directory copy a short, explicit list: pyproject.toml, uv.lock,
+# README.md, src/, and three paths under images/. Everything below is outside that list, so
+# excluding it cannot change what either image contains.
+#
+# What it changes is the context itself. BuildKit transfers only the files a COPY asks for --
+# measured on this tree, a 64 MB working checkout sent 1.20 MB -- but it still walks the whole
+# directory first to decide, and a populated .venv or a deep __pycache__ makes that walk the slow
+# part of a local build. The classic builder, which is what `DOCKER_BUILDKIT=0` and any Docker
+# before 23 still use, has no such filter: there, this file is the only thing keeping .git and
+# .venv out of the tarball sent to the daemon.
+#
+# images/coding-tool/Dockerfile is built from a temporary directory, not this one, so none of
+# the below applies to it.
+#
+# Adding a COPY whose source is listed here will fail the build with "file not found" --
+# tests/test_build_context.py asserts the two lists stay disjoint, so that shows up as a failed
+# test rather than a failed build.
+
+.git
+.venv
+.github
+.mypy_cache
+.ruff_cache
+.pytest_cache
+**/__pycache__
+tests
+scripts
+docs
+measurements
