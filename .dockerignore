@@ -1,12 +1,19 @@
 # What the build context does NOT need.
 #
-# Both images built from this directory copy a short, explicit list: pyproject.toml, uv.lock,
-# README.md, src/, and three paths under images/. Everything below is outside that list, so
-# excluding it cannot change what either image contains.
+# Both images built from this directory copy a short, explicit list. images/minimal copies four
+# things -- pyproject.toml, uv.lock, README.md and src/. images/engine-a copies those and three
+# paths under images/. Everything below is outside both lists, so excluding it cannot change what
+# either image contains.
 #
-# What it changes is the context itself. BuildKit transfers only the files a COPY asks for --
-# measured on this tree, a 64 MB working checkout sent 1.20 MB -- but it still walks the whole
-# directory first to decide, and a populated .venv or a deep __pycache__ makes that walk the slow
+# What it changes is the context itself, and the size depends entirely on what the checkout holds,
+# so these figures name their case rather than standing as a property of the repository. A clean
+# checkout is about 3 MB and this file saves it almost nothing. A working one that has run the
+# suite and the type checker is the case worth measuring: 468 MB over 15,512 files on 2026-12-17,
+# of which .venv is 386 MB and .mypy_cache 80 MB. What is left after the list below is 2 MB and
+# roughly seventy files.
+#
+# BuildKit transfers only the files a COPY asks for, so that 466 MB is not sent either way -- but
+# it still walks the whole directory to decide, and 15,512 files is what makes that walk the slow
 # part of a local build. The classic builder, which is what `DOCKER_BUILDKIT=0` and any Docker
 # before 23 still use, has no such filter: there, this file is the only thing keeping .git and
 # .venv out of the tarball sent to the daemon.
