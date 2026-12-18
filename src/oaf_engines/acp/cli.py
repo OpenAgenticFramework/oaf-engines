@@ -130,6 +130,10 @@ class AcpCli:
     def key_source(self) -> str:
         return KEY_SOURCE
 
+    @property
+    def output_ceiling(self) -> int:
+        return self.tool.output_ceiling
+
     def tool_server_file(self, directory: Path, *, socket_path: str) -> Path:
         path = directory / SERVERS_FILE
         server = {

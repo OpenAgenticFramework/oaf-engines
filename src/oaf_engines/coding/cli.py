@@ -44,6 +44,7 @@ from pydantic import SecretStr
 from oaf_engines.coding.stream import StreamSource
 
 __all__ = [
+    "DEFAULT_OUTPUT_CEILING",
     "ENV_PASSED",
     "CliInvocation",
     "CliLauncher",
@@ -63,6 +64,14 @@ _STDERR_TAIL = 4096
 _KILL_GRACE_S = 5.0
 #: The longest stdout line read from the CLI.
 _LINE_LIMIT = 16 * 1024 * 1024
+
+#: What the step gate bounds a model call to when the **agent** declares no output cap of its own
+#: (``m06_agents.ModelSettings.max_tokens`` is optional and defaults to ``None``, as does the run's
+#: ``max_spend``, so an uncapped agent would otherwise have no token brake at all and the broker no
+#: spending one). A CLI whose own ceiling is lower says so by overriding ``output_ceiling``; this
+#: is the value for one that does not, and it is deliberately a number this repository commits to
+#: rather than a reading of any CLI's internals.
+DEFAULT_OUTPUT_CEILING = 32000
 
 
 class CliRefused(Exception):
@@ -128,6 +137,14 @@ class CodingCli(Protocol):
     @property
     def key_source(self) -> str:
         """Where the CLI must say its API key came from."""
+        ...
+
+    @property
+    def output_ceiling(self) -> int:
+        """The most output tokens one model call of this CLI may ask for when the agent declares
+        no cap. The gate enforces ``min(agent's cap, this)`` and refuses a call asking for more --
+        it has to be enforced there and not here, because the CLI is in the box with the agent and
+        the gate is the only part of this that the agent's shell cannot reach."""
         ...
 
     def tool_server_file(self, directory: Path, *, socket_path: str) -> Path:
