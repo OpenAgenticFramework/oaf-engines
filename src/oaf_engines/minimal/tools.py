@@ -49,10 +49,12 @@ from oaf_box.assistant_tools.executor import PACKAGE_NAME as ASSISTANT_PACKAGE
 from oaf_box.assistant_tools.executor import REPORTS_TOOL_CALLS, assistant_tool_runner
 from oaf_box.broker_proxy import BrokerProxy, origin_of
 from oaf_box.library import TRUST_DIR, BoxToolRunner, read_trust_root, routes_from_spec
-from oaf_box.library.routes import credential_free_route
+from oaf_box.library.routes import WEB_ACCESS_ENV, credential_free_route, web_access_routes
+from oaf_box.library.runner import FREE_ROUTE_TOOLS
 from oaf_box.openapi_client import import_id_of
 from oaf_box.tools import BUILTIN_TOOLS, CHECKOUT_PATH, BuiltinToolRunner, GitBinding
 from oaf_kernel.contracts.m05_tools import (
+    PLATFORM_PUBLISHER,
     UNTRUSTED_RESULT_TOOLS,
     PackageMount,
     ToolCall,
@@ -448,6 +450,23 @@ def box_runner(
         # Offered like every other route; the library gives them only to a tool that may take
         # one (``FREE_ROUTE_TOOLS``, or a descriptor's own hosts).
         bound = bound + tuple(name for name in free if name not in bound)
+    # Under ``ask`` and ``any_public`` the web tools send a site the run has not listed through
+    # ``free.*`` and the broker asks the person (OpenAgenticFramework#55), so it is there whether
+    # or not the agent lists any site. Only the platform's four web tools get it: the library gives
+    # a tool that declares ``hosts`` its whole bound list, so binding it wider would let a
+    # third-party tool reach any site.
+    web_tools = {
+        t.pin.tool_id
+        for t in spec.definition.tools
+        if t.pin.tool_id in FREE_ROUTE_TOOLS
+        and (t.pin.package or "").split("/", 1)[0] == PLATFORM_PUBLISHER
+    }
+    wildcard = web_access_routes(os.environ.get(WEB_ACCESS_ENV), broker) if web_tools else {}
+    if wildcard and not broker:
+        raise ToolsUnavailable(
+            f"the run may ask for new sites but the box has no {BROKER_URL_ENV} to reach them"
+        )
+    routes.update(wildcard)
     # ``files.save_artifact`` runs in this process and uploads through ``artifacts``: the run's own
     # client, M18 under the run's credential (OpenAgenticFramework#740; without it every call was
     # ``platform.unavailable``). A ``path`` is read from the run's checkout, where ``files.write``
@@ -458,7 +477,10 @@ def box_runner(
     return BoxToolRunner(
         builtins=builtins,
         routes=routes,
-        tool_routes={tool_id: bound for tool_id in sorted(packaged)},
+        tool_routes={
+            tool_id: bound + tuple(wildcard) if tool_id in web_tools else bound
+            for tool_id in sorted(packaged)
+        },
         broker_token=spec.broker_token,
         broker_access=access,
         mcp_tools=tuple(mcp_tools),
