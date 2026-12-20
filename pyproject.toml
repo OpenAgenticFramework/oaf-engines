@@ -23,8 +23,9 @@ oaf-engine = "oaf_engines.harness.entry:main"
 
 [tool.uv.sources]
 # Pinned by revision, not by tag: a tag can be moved and a box image is built from this pin. This
-# is oaf-kernel main at 00a73e2 (oaf-kernel#39): an OpenAI model that reasons by default is asked
-# again with no reasoning when it refuses tools beside it. Before it, 6f62d0e (oaf-kernel#36):
+# is oaf-kernel main at 6f70389 (v0.10.0): the web access contract. Before it, 00a73e2
+# (oaf-kernel#39): an OpenAI model that reasons by default is asked again with no reasoning when
+# it refuses tools beside it. Before it, 6f62d0e (oaf-kernel#36):
 # importing the internal package no longer pulls in SQLAlchemy, which every box start was paying
 # for with no network to use it. It carries bb7dc8f (oaf-kernel#33) and d38c766 (oaf-kernel#32)
 # too. Before it, 8f3d201 (oaf-kernel#29), which knows
@@ -85,7 +86,7 @@ oaf-engine = "oaf_engines.harness.entry:main"
 # library the assistant's workflow exit test runs against (oaf-engines#5), ``run.llm_call.started``
 # (oaf-kernel#178) and phase 3 wave 0's full M07 conformance suite, the M09 fake's ledger and
 # approval gate, and ``FakeBox`` (oaf-kernel#166).
-oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "00a73e284e33898c34d19d7c573a7197c1ab13bc" }
+oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "6f70389e6f3936aa00303690bd937d0b4dd65675" }
 # The same way, and for the same reason (SPEC open question 4): oaf-box main at oaf-box#41's merge,
 # knowledge ingestion as a system run (``python -m oaf_box.ingestion.task``, which the ingestion
 # image runs, oaf-engines#31), on top of the signed ``oaf/assistant`` package with the workflow
@@ -166,7 +167,8 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # validation handler, which this engine's own reason line cannot distinguish. The measurement
 # behind it is on oaf-engines#49 and glue#76, not here: a pin comment cannot carry a field report
 # a reader of this file is able to check.
-# Now oaf-box main at ce43c8d (v0.9.2): web.fetch returns a page's links (oaf-box#29, oaf/builtin 0.1.8).
+# Now oaf-box main at 0dd0ecf: the web tools ask the person before opening a new site (oaf-box#31).
+# Before it, ce43c8d (v0.9.2): web.fetch returns a page's links (oaf-box#29, oaf/builtin 0.1.8).
 # Before it, f916c92: a step's items are stored by reference when the report would pass
 # the relay's 1 MiB cap (oaf-box#26), and oaf/assistant 0.21.3, recipes.find takes a long request
 # (oaf-box#27). oaf/builtin 0.1.7 unchanged. Before it,
@@ -227,7 +229,7 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # an "unknown outcome, check before retrying" result instead of ending the box, and every exit 70
 # writes its code and reason to the run log first. It pinned kernel 734d221, and the override below
 # put a84cbd4 (oaf-kernel#310, additive on 16c1ddf) in its place.
-oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "ce43c8de7336b030360210013478069896f0cbcc" }
+oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "0dd0ecf638415f06b9e2793b1b9808d57bc0834f" }
 
 [tool.uv]
 # oaf-box pins oaf-kernel without this package's extras. Two git URLs for one package cannot both
@@ -238,7 +240,7 @@ oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "
 # so the images were right and the file was lying -- which is worse than a mismatch that fails,
 # because nothing surfaced it. `tests/minimal/test_kernel_pin.py` now fails when they disagree.
 override-dependencies = [
-    "oaf-kernel[openai,anthropic,google-genai] @ git+https://github.com/OpenAgenticFramework/oaf-kernel.git@00a73e284e33898c34d19d7c573a7197c1ab13bc",
+    "oaf-kernel[openai,anthropic,google-genai] @ git+https://github.com/OpenAgenticFramework/oaf-kernel.git@6f70389e6f3936aa00303690bd937d0b4dd65675",
 ]
 
 [dependency-groups]
