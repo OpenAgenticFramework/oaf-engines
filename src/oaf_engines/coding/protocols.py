@@ -97,12 +97,12 @@ class GateProtocol:
         return _at(body, self.answers_field)
 
     def output_caps_asked(self, body: Any) -> tuple[Any, ...]:
-        """Every output cap this request asks for, as the body gives them (any type: the gate
-        refuses anything that is not a whole number at or under the run's own cap). A field the
-        body does not carry is left out, so an empty tuple means it asked for no cap at all and
-        the provider's own default applies."""
-        found = [_at(body, field) for field in self.output_cap_fields]
-        return tuple(value for value in found if value is not None)
+        """Every output cap field this request carries, as the body gives them (any type, including
+        an explicit ``None``: the gate refuses anything that is not a positive whole number at or
+        under the run's own cap). Only a field the body does not carry is left out, so an empty
+        tuple means it named no cap field at all and the provider's own default applies."""
+        found = [_at(body, field, _MISSING) for field in self.output_cap_fields]
+        return tuple(value for value in found if value is not _MISSING)
 
     def usage_of(self, raw: Any) -> dict[str, Any] | None:
         """``raw`` as M07's ``Usage`` fields, or ``None`` when it carries none."""
@@ -130,11 +130,14 @@ class GateProtocol:
         return found if isinstance(found, Mapping) else None
 
 
-def _at(value: Any, path: tuple[str, ...]) -> Any:
+_MISSING = object()
+
+
+def _at(value: Any, path: tuple[str, ...], default: Any = None) -> Any:
     for name in path:
-        if not isinstance(value, Mapping):
-            return None
-        value = value.get(name)
+        if not isinstance(value, Mapping) or name not in value:
+            return default
+        value = value[name]
     return value
 
 
