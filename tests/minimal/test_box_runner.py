@@ -370,3 +370,91 @@ async def test_an_agent_with_no_checkout_saves_a_csv_end_to_end(
     assert second is not None
     shown = json.dumps([m.model_dump() for m in second.messages])
     assert file_id in shown and "platform.unavailable" not in shown
+
+
+def _platform_pin(tool_id: str) -> ToolPin:
+    """A pin of the platform's own package (publisher ``oaf``), as the four web tools are."""
+    return ToolPin(
+        package="oaf/builtin",
+        package_version="0.1.9",
+        tool_id=tool_id,
+        schema_version=1,
+        identity_digest="b" * 64,
+    )
+
+
+WEB_TOOLS = ("http.get", "http.request", "rss.read", "web.fetch")
+
+
+@pytest.mark.parametrize("mode", ["ask", "any_public"])
+def test_a_new_site_route_reaches_only_the_platform_web_tools(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """OpenAgenticFramework#55: under ``ask`` and ``any_public`` the web tools send a site the run
+    has not listed through ``free.*``, even for an agent that lists no site at all. Only the four
+    platform web tools get it: the library gives a tool that declares ``hosts`` its whole bound
+    list, so a third-party tool bound to it could reach any site."""
+    monkeypatch.setenv(tools.BROKER_URL_ENV, "http://broker.test:8080/")
+    monkeypatch.setenv(tools.WEB_ACCESS_ENV, mode)
+    runner = box_runner(_spec_with_routes(*(_platform_pin(t) for t in WEB_TOOLS), pin("tool.x")))
+    assert isinstance(runner, BoxToolRunner)
+    assert runner._routes["free.*"] == "http://broker.test:8080/c/free.*"
+    for tool_id in WEB_TOOLS:
+        assert "free.*" in runner._tool_routes[tool_id]
+    assert "free.*" not in runner._tool_routes["tool.x"]
+
+
+def test_a_third_party_tool_named_like_a_web_tool_gets_no_new_site_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(tools.BROKER_URL_ENV, "http://broker.test:8080")
+    monkeypatch.setenv(tools.WEB_ACCESS_ENV, "ask")
+    runner = box_runner(_spec_with_routes(pin("web.fetch")))
+    assert isinstance(runner, BoxToolRunner)
+    assert "free.*" not in runner._routes
+    assert "free.*" not in runner._tool_routes["web.fetch"]
+
+
+@pytest.mark.parametrize("mode", [None, "listed_only", "none", "something_new"])
+def test_other_modes_add_no_new_site_route(
+    monkeypatch: pytest.MonkeyPatch, mode: str | None
+) -> None:
+    monkeypatch.setenv(tools.BROKER_URL_ENV, "http://broker.test:8080")
+    if mode is None:
+        monkeypatch.delenv(tools.WEB_ACCESS_ENV, raising=False)
+    else:
+        monkeypatch.setenv(tools.WEB_ACCESS_ENV, mode)
+    runner = box_runner(_spec_with_routes(_platform_pin("web.fetch")))
+    assert isinstance(runner, BoxToolRunner)
+    assert "free.*" not in runner._routes
+    assert "free.*" not in runner._tool_routes["web.fetch"]
+
+
+def test_a_new_site_route_with_listed_sites_keeps_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(tools.BROKER_URL_ENV, "http://broker.test:8080")
+    monkeypatch.setenv(tools.WEB_ACCESS_ENV, "ask")
+    spec = _spec_with_routes(_platform_pin("rss.read"))
+    spec = spec.model_copy(
+        update={
+            "definition": spec.definition.model_copy(
+                update={"allowed_hosts": ["feeds.example.org"]}
+            )
+        }
+    )
+    runner = box_runner(spec)
+    assert isinstance(runner, BoxToolRunner)
+    assert runner._tool_routes["rss.read"] == (
+        "con_1.github_api",
+        "con_2.http",
+        "free.feeds.example.org",
+        "free.*",
+    )
+
+
+def test_a_new_site_route_without_a_broker_url_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(tools.BROKER_URL_ENV, raising=False)
+    monkeypatch.setenv(tools.WEB_ACCESS_ENV, "ask")
+    with pytest.raises(ToolsUnavailable):
+        box_runner(_spec_with_routes(_platform_pin("web.fetch")))
