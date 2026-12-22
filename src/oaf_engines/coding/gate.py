@@ -340,11 +340,11 @@ class ModelGate:
     def _output_cap_refused(self, asked: tuple[Any, ...]) -> Any:
         """The first cap this call may not have, or ``_ALLOWED``.
 
-        Refused: a value over the run's cap, and a value that is not a whole number at all --
-        a string, a float, an object, or a ``bool``, which Python counts as an ``int`` and which
-        no provider reads as a token count. The gate does not coerce one: a body it cannot read
-        is forwarded byte for byte and read by the provider anyway, so "I could not tell what this
-        asks for" has to refuse rather than pass.
+        Refused: a value over the run's cap, a non-positive value (``< 1``), and a value that is
+        not a whole number at all -- ``None``, a string, a float, an object, or a ``bool``, which
+        Python counts as an ``int`` and which no provider reads as a token count. The gate does not
+        coerce one: a body it cannot read is forwarded byte for byte and read by the provider
+        anyway, so "I could not tell what this asks for" has to refuse rather than pass.
 
         An empty ``asked`` is handled by the caller, not here: a call naming no cap at all is
         refused for a different reason and says so in different words.
@@ -352,7 +352,7 @@ class ModelGate:
         for value in asked:
             if isinstance(value, bool) or not isinstance(value, int):
                 return value
-            if value > self._output_cap:
+            if value < 1 or value > self._output_cap:
                 return value
         return _ALLOWED
 

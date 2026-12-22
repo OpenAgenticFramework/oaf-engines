@@ -23,6 +23,7 @@ import openai
 import pytest
 from oaf_kernel.errors import error_body
 
+from oaf_engines.coding.adapter import run_output_cap
 from oaf_engines.coding.gate import ModelGate, UsageReader
 from oaf_engines.coding.protocols import (
     ANTHROPIC_MESSAGES,
@@ -364,6 +365,17 @@ async def test_an_output_cap_the_gate_cannot_read_as_a_count_is_refused(asked: A
     assert len(g.seen) == 1 and g.markers == [1]
 
 
+@pytest.mark.parametrize("asked", [0, -1])
+async def test_a_non_positive_output_cap_is_refused(asked: int) -> None:
+    """Zero and negative output caps are rejected at the gate rather than forwarded to the
+    provider."""
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path) == 200
+        assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": asked}) == 400
+    assert g.gate.refused_output_caps == [asked]
+    assert len(g.seen) == 1 and g.markers == [1]
+
+
 @pytest.mark.parametrize("asked", [1, OUTPUT_CAP - 1, OUTPUT_CAP])
 async def test_a_call_at_or_under_the_runs_output_cap_is_forwarded(asked: Any) -> None:
     """The control, and it asserts what a success produces rather than the absence of an error: the
@@ -375,6 +387,61 @@ async def test_a_call_at_or_under_the_runs_output_cap_is_forwarded(asked: Any) -
     assert g.gate.refused_output_caps == []
     assert len(g.seen) == 1 and g.markers == [1]
     assert g.seen[0]["body"]["max_tokens"] == asked
+
+
+@pytest.mark.parametrize("asked", [1, OUTPUT_CAP])
+async def test_a_valid_max_completion_tokens_alone_is_forwarded(asked: int) -> None:
+    """OpenAI's newer cap spelling is accepted on its own when within the run's cap."""
+    async with Gate(OPENAI_CHAT) as g:
+        assert (
+            await g.post(
+                OPENAI_CHAT.call_path,
+                extra={"max_completion_tokens": asked},
+                drop_cap=True,
+            )
+            == 200
+        )
+    assert g.gate.refused_output_caps == []
+    assert len(g.seen) == 1 and g.markers == [1]
+    assert g.seen[0]["body"]["max_completion_tokens"] == asked
+    assert "max_tokens" not in g.seen[0]["body"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"max_tokens": 8, "max_completion_tokens": None},
+        {"max_tokens": None, "max_completion_tokens": 8},
+    ],
+    ids=["max_completion_tokens_null", "max_tokens_null"],
+)
+async def test_an_explicit_null_cap_alongside_a_valid_cap_is_refused(
+    body: dict[str, Any],
+) -> None:
+    """An explicit ``null`` at one declared cap field must not be dropped when another field
+    carries a valid number."""
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path) == 200
+        assert await g.post(OPENAI_CHAT.call_path, extra=body, drop_cap=True) == 400
+    assert g.gate.refused_output_caps == [None]
+    assert len(g.seen) == 1 and g.markers == [1]
+
+
+@pytest.mark.parametrize(
+    ("agent_cap", "cli_ceiling", "expected"),
+    [
+        (1024, 32_000, 1024),
+        (64_000, 32_000, 64_000),
+        (None, 32_000, 32_000),
+    ],
+    ids=["below_ceiling", "above_ceiling", "absent"],
+)
+def test_run_output_cap_uses_agent_cap_when_present_else_cli_ceiling(
+    agent_cap: int | None, cli_ceiling: int, expected: int
+) -> None:
+    """The agent's own cap wins whether it is below or above the CLI ceiling; the ceiling only
+    applies when the agent declared no cap."""
+    assert run_output_cap(agent_cap, cli_ceiling) == expected
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
