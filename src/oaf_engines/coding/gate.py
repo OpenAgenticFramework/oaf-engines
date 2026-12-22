@@ -346,8 +346,10 @@ class ModelGate:
         coerce one: a body it cannot read is forwarded byte for byte and read by the provider
         anyway, so "I could not tell what this asks for" has to refuse rather than pass.
 
-        An empty ``asked`` is handled by the caller, not here: a call naming no cap at all is
-        refused for a different reason and says so in different words.
+        An empty ``asked`` is handled by the caller, not here: a call naming no cap FIELD at all is
+        refused for a different reason and says so in different words. ``_output_cap_words`` turns
+        whichever value this returns into those words, so the four reasons above are not all
+        answered as though the call had asked for too much.
         """
         for value in asked:
             if isinstance(value, bool) or not isinstance(value, int):
@@ -464,12 +466,13 @@ class ModelGate:
             return
         caps = self._protocol.output_caps_asked(parsed)
         if is_call and not caps:
-            # Named no cap, or named it ``null``. The provider then applies its OWN default, which
-            # is not the run's -- so forwarding this is the same unbounded answer the over-cap
-            # refusal below exists to prevent, reached by leaving the field out instead of setting
-            # it high. ``max_tokens`` is required by the messages API and optional on the chat one,
-            # so on that protocol this is the whole of the hole. Recorded as ``None``: the body
-            # named no number, which is what an explicit ``null`` says too.
+            # Named no cap FIELD at all. An explicit ``null`` does not reach here -- it is a field
+            # the body carries, so ``output_caps_asked`` keeps it and the refusal below answers it
+            # by name. The provider then applies its OWN default, which is not the run's -- so
+            # forwarding this is the same unbounded answer the over-cap refusal below exists to
+            # prevent, reached by leaving the field out instead of setting it high. ``max_tokens``
+            # is required by the messages API and optional on the chat one, so on that protocol
+            # this is the whole of the hole. Recorded as ``None``: the body named no number.
             self.refused_output_caps.append(None)
             await _answer_error(
                 writer,
@@ -482,13 +485,7 @@ class ModelGate:
         over = self._output_cap_refused(caps)
         if is_call and over is not _ALLOWED:
             self.refused_output_caps.append(over)
-            await _answer_error(
-                writer,
-                400,
-                "invalid_request_error",
-                "a model call may ask for at most the run's output-token limit; this one asked "
-                "for more",
-            )
+            await _answer_error(writer, 400, "invalid_request_error", _output_cap_words(over))
             return
         if is_call and self.spend_hit:
             # The broker refused the run's spend: no further call is sent or takes a step.
@@ -605,6 +602,32 @@ def _error_code(body: bytes) -> str | None:
         return None
     code = error.get("code") if isinstance(error, dict) else None
     return code if isinstance(code, str) else None
+
+
+def _output_cap_words(value: Any) -> str:
+    """Why ``_output_cap_refused`` refused this value, in the words the caller is answered with.
+
+    Four things are refused and only one of them is asking for too much, so one message cannot
+    describe them all. Answering ``{"max_tokens": null}`` or ``{"max_tokens": 0}`` with "this one
+    asked for more" states the opposite of what the body did, and the client reading it is the
+    party that has to act on it.
+
+    The refused value itself is never quoted back: it is whatever the body carried, and a message
+    is not the place to echo it.
+    """
+    if value is None:
+        return (
+            "a model call must name the output tokens it wants, so it can be held to the run's "
+            "limit; this one named a cap as null"
+        )
+    if isinstance(value, bool) or not isinstance(value, int):
+        return (
+            "a model call must name the output tokens it wants as a whole number, so it can be "
+            "held to the run's limit; this one named a cap that is not one"
+        )
+    if value < 1:
+        return "a model call must ask for at least one output token; this one asked for fewer"
+    return "a model call may ask for at most the run's output-token limit; this one asked for more"
 
 
 def _reason(status: int) -> str:
