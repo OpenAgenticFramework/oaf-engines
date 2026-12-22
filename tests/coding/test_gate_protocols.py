@@ -24,7 +24,7 @@ import pytest
 from oaf_kernel.errors import error_body
 
 from oaf_engines.coding.adapter import run_output_cap
-from oaf_engines.coding.gate import ModelGate, UsageReader
+from oaf_engines.coding.gate import ModelGate, UsageReader, _output_cap_words
 from oaf_engines.coding.protocols import (
     ANTHROPIC_MESSAGES,
     GATE_PROTOCOLS,
@@ -445,13 +445,19 @@ def test_run_output_cap_uses_agent_cap_when_present_else_cli_ceiling(
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
-@pytest.mark.parametrize("body", [{}, {"max_tokens": None}], ids=["absent", "null"])
+@pytest.mark.parametrize("body", [{}], ids=["absent"])
 async def test_a_call_naming_no_output_cap_at_all_is_refused(
     protocol: GateProtocol, body: dict[str, Any]
 ) -> None:
-    """Leaving the field out -- or naming it ``null`` -- reaches the same unbounded answer as
-    setting it high, because the provider then applies **its own** default rather than the run's.
-    So it is refused, for a different reason and in different words from an over-cap call.
+    """Leaving the field out reaches the same unbounded answer as setting it high, because the
+    provider then applies **its own** default rather than the run's. So it is refused, for a
+    different reason and in different words from an over-cap call.
+
+    Naming the field ``null`` is refused too and is NOT this test: since #62 an explicit ``null``
+    is a field the body carries, so it reaches the cap refusal rather than this one, and it is
+    held by ``test_an_explicit_null_cap_is_refused_in_its_own_words`` below. This test was
+    parametrised over both and passed either way, because both answer 400 and both record
+    ``None`` -- so neither the number nor the record distinguished them, and only the words do.
 
     Measured against opencode 1.19.6: every call it makes carries ``max_tokens``, the agent's own
     cap or its ceiling of 32000 when the agent declared none, so this refusal is not on engine A's
@@ -463,6 +469,79 @@ async def test_a_call_naming_no_output_cap_at_all_is_refused(
     assert g.gate.refused_output_caps == [None]
     assert len(g.seen) == 1, "a call naming no output cap was forwarded"
     assert g.markers == [1] and len(g.gate.calls) == 1
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
+async def test_an_explicit_null_cap_is_refused_in_its_own_words(protocol: GateProtocol) -> None:
+    """``{"max_tokens": null}`` is refused, and the answer says the body named a cap as ``null``
+    rather than that it asked for more than the limit, which is the opposite of what it did.
+
+    Split out of ``test_a_call_naming_no_output_cap_at_all_is_refused``, which carried this body as
+    a parameter: #62 moved it to the cap refusal, both refusals answer 400 and both record
+    ``None``, so that test went on passing while the words it asserts in prose stopped being true.
+    """
+    async with Gate(protocol) as g:
+        assert await g.post(protocol.call_path) == 200
+        assert await g.post(protocol.call_path, extra={"max_tokens": None}, drop_cap=True) == 400
+        assert "named a cap as null" in g.last_message
+        assert "asked for more" not in g.last_message
+    assert g.gate.refused_output_caps == [None]
+    assert len(g.seen) == 1, "a call naming a null output cap was forwarded"
+
+
+@pytest.mark.parametrize("asked", [0, -1])
+async def test_a_non_positive_cap_is_refused_in_its_own_words(asked: int) -> None:
+    """A cap of ``0`` or below asks for fewer tokens than exist, not more than the limit."""
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path) == 200
+        assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": asked}) == 400
+        assert "at least one output token" in g.last_message
+        assert "asked for more" not in g.last_message
+    assert g.gate.refused_output_caps == [asked]
+    assert len(g.seen) == 1, "a call naming a non-positive output cap was forwarded"
+
+
+async def test_an_over_cap_call_still_says_it_asked_for_more() -> None:
+    """The control for the three tests above: the one case that really did ask for too much still
+    answers in the original words, so the new wording has not replaced it everywhere."""
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path) == 200
+        assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": OUTPUT_CAP + 1}) == 400
+        assert "asked for more" in g.last_message
+
+
+async def test_a_call_naming_no_cap_field_says_it_named_none() -> None:
+    """And the fourth answer stays its own: a body with no cap field is told it named none."""
+    async with Gate(OPENAI_CHAT) as g:
+        assert await g.post(OPENAI_CHAT.call_path) == 200
+        assert await g.post(OPENAI_CHAT.call_path, drop_cap=True) == 400
+        assert "named none" in g.last_message
+
+
+@pytest.mark.parametrize(
+    ("value", "says"),
+    [
+        (None, "named a cap as null"),
+        ("8", "not one"),
+        (8.0, "not one"),
+        (True, "not one"),
+        (0, "at least one output token"),
+        (-1, "at least one output token"),
+        (OUTPUT_CAP + 1, "asked for more"),
+    ],
+    ids=["null", "string", "float", "bool", "zero", "negative", "over_cap"],
+)
+def test_output_cap_words_answers_each_refusal_in_its_own_words(value: Any, says: str) -> None:
+    """Every branch of the wording, including the ones a request body cannot easily carry through
+    the gate. ``True`` is here because Python counts a ``bool`` as an ``int``."""
+    assert says in _output_cap_words(value)
+
+
+def test_output_cap_words_tells_the_four_reasons_apart() -> None:
+    """The point of the function: no two reasons answer in the same words. A single message for
+    all four is what this replaced, and it described only one of them."""
+    said = [_output_cap_words(v) for v in (None, "8", 0, OUTPUT_CAP + 1)]
+    assert len(set(said)) == 4, said
 
 
 async def test_the_same_call_is_forwarded_once_the_gates_cap_admits_it() -> None:
