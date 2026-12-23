@@ -87,6 +87,8 @@ oaf-engine = "oaf_engines.harness.entry:main"
 # (oaf-kernel#178) and phase 3 wave 0's full M07 conformance suite, the M09 fake's ledger and
 # approval gate, and ``FakeBox`` (oaf-kernel#166).
 oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "6f70389e6f3936aa00303690bd937d0b4dd65675" }
+# Now oaf-box main at 7ba26c2: files.read_text, the text of a run file such as an uploaded PDF, with the PDF
+# pages that gave no text (oaf-box#16, #34, #35); it runs in the agent's process (``files=``).
 # The same way, and for the same reason (SPEC open question 4): oaf-box main at oaf-box#41's merge,
 # knowledge ingestion as a system run (``python -m oaf_box.ingestion.task``, which the ingestion
 # image runs, oaf-engines#31), on top of the signed ``oaf/assistant`` package with the workflow
@@ -167,7 +169,7 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # validation handler, which this engine's own reason line cannot distinguish. The measurement
 # behind it is on oaf-engines#49 and glue#76, not here: a pin comment cannot carry a field report
 # a reader of this file is able to check.
-# Now oaf-box main at 696fced: it allows pypdf 7, and this lock takes 7.4.2, past the security advisory on every version before 7.2.0
+# Before it, 696fced: it allows pypdf 7, and this lock takes 7.4.2, past the security advisory on every version before 7.2.0
 # (oaf-box#33). Before it, 0dd0ecf: the web tools ask the person before opening a new site
 # (oaf-box#31). Before it, ce43c8d (v0.9.2): web.fetch returns a page's links (oaf-box#29, oaf/builtin 0.1.8).
 # Before it, f916c92: a step's items are stored by reference when the report would pass
@@ -230,7 +232,7 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # an "unknown outcome, check before retrying" result instead of ending the box, and every exit 70
 # writes its code and reason to the run log first. It pinned kernel 734d221, and the override below
 # put a84cbd4 (oaf-kernel#310, additive on 16c1ddf) in its place.
-oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "696fced6e9aea78553ac909f7e75ed5b7236f49a" }
+oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "7ba26c2d34b5fc65c2c785b41312077aa751dd63" }
 
 [tool.uv]
 # oaf-box pins oaf-kernel without this package's extras. Two git URLs for one package cannot both
