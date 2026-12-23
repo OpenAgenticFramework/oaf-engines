@@ -343,6 +343,35 @@ async def test_an_interrupted_write_is_not_lost_when_its_approval_is_listed_empt
     _, model, _ = await _run(m9, 3, ["finished", "ok"], [build, {}, {"message": "go on"}])
     assert row is not m9.rows[row["key"]], "M9 was never asked about the interrupted edit"
     assert len(model.requests) == 2, "the interrupted turn was closed without the model"
+    asked = [_text(m) for m in model.requests[0].messages if m.role == "user"]
+    assert CARD in asked[-2], "the turn is the person's approval, as it first arrived"
+
+
+@pytest.mark.usefixtures("with_edits")
+async def test_an_approval_turn_already_in_memory_is_not_shown_its_calls_again() -> None:
+    """The box died between saving the approval's turn and reporting its answer."""
+    m9 = M9()
+    kept = Services()
+    build = {"message": "build it"}
+    await _run(m9, 2, ["approve it", CONFIRM, "published", None], [build, APPROVED, build], kept)
+    outputs = [i for i, e in enumerate(m9.stream) if e["type"] == "run.output.produced"]
+    del m9.stream[outputs[1] :]
+    _, model, _ = await _run(m9, 3, ["done"], [build, {}], kept)
+    calls = [p for m in model.requests[0].messages for p in m.parts if isinstance(p, ToolCallPart)]
+    assert len(calls) == 1
+
+
+@pytest.mark.usefixtures("with_edits")
+async def test_a_repeat_asked_for_in_the_interrupted_message_is_made() -> None:
+    """Input 1 sent X. Input 2 asked for another write and then X again, and the box died between
+    the two: X is still owed, and input 1's result is not its answer."""
+    m9 = M9()
+    first, both = {"message": "send it"}, {"message": "add this, then send it again"}
+    other = (EDIT, {**CHANGE, "tool_id": "email.send"})
+    await _run(m9, 2, [(EDIT, CHANGE), "sent", other, None], [first, both])
+    executor, _, _ = await _run(m9, 3, [(EDIT, CHANGE), "done"], [first, both])
+    assert [c.input for c in executor.calls] == [CHANGE]
+    assert len(m9.rows) == 3
 
 
 @pytest.mark.usefixtures("with_edits")

@@ -424,12 +424,6 @@ _KEY_STAND_IN = "k" * 200
 #: box shows it to the model, so it is a reminder of the call, not a copy of a large document.
 _CUT_INPUT_BYTES = 8_192
 
-#: Stands for an approval the interrupted turn had already used, which M9 lists as an empty input.
-_APPROVAL_USED = (
-    "[A person's approval arrived here and has been used. The run was restarted while you were "
-    "working on it: finish that work.]"
-)
-
 #: Follows the calls an earlier box made, in the first request of a retaken turn.
 _MADE_BEFORE = Message(
     role="user",
@@ -988,6 +982,7 @@ class MinimalEngine:
         self._stored_calls: tuple[PriorStoredCall, ...] = ()
         self._keeps_no_data = False
         self._write_states: dict[str, str] = {}
+        self._write_inputs: dict[int, int] = {}
         #: Each unsettled row's own ledger key, as M9 wrote it (oaf-orchestrator#135). Kept rather
         #: than composed from the run, step and item: the key's string form is M9's, and a test
         #: written with the same formula could not catch a disagreement with it.
@@ -1258,28 +1253,27 @@ class MinimalEngine:
                     # finishing keeps that input's count. The broker's count, which only M9
                     # restarts, is the limit; this is the first line (M07 rule 2).
                     current_input = queued.seq
-                    # A write asked for in a new message is a new one, never an earlier message's
-                    # replayed: "send it again" was answered with the first result and nothing
-                    # sent. An approval asks for nothing new, so there a repeat is the first one.
-                    if "approved_action_id" not in queued.payload:
-                        self._replay = {}
                     state.budget.restart()
                     if self._turn_guard is not None:
                         self._turn_guard.restart(queued.payload.get("approved_action_id"))
-                said = build_user_turn(dict(queued.payload))
+                payload = dict(queued.payload)
+                if retaken and not payload:
+                    payload = self._used_approval(queued.seq)
+                if payload and "approved_action_id" not in payload:
+                    # A write asked for in a new message is a new one, never an earlier message's
+                    # replayed: "send it again" was answered with the first result and nothing
+                    # sent. Only this input's own writes are replayed, when a box was stopped in
+                    # it. An approval asks for nothing new, so there a repeat is the first one.
+                    self._replay = {
+                        content: [i for i in items if self._write_inputs.get(i, 0) == queued.seq]
+                        for content, items in self._replay.items()
+                    }
+                said = build_user_turn(payload)
                 parts = [
                     *(pending.parts if pending is not None else ()),
                     *(said.parts if said else ()),
                 ]
                 pending = None
-                if (
-                    not parts
-                    and retaken
-                    and any(c.asked_in == queued.seq for c in self._stored_calls)
-                ):
-                    # M9 lists an approval already used as an empty input. This box was stopped
-                    # after using it, so the turn it started still has writes to account for.
-                    parts = [TextPart(text=_APPROVAL_USED)]
                 if not parts:
                     await self._log(sink, f"input {queued.seq} carried nothing to answer")
                     # Finished all the same: M9 marks the oldest open input at each answer, so an
@@ -1822,6 +1816,7 @@ class MinimalEngine:
         self._stored_calls = record.stored_calls
         self._keeps_no_data = spec.definition.summary_only
         self._write_states = {w.key: w.state for w in record.writes}
+        self._write_inputs = {w.item: w.input for w in record.writes}
         # Child calls: new indexes come after every index an earlier box used, so a key is never
         # reused for a different child; the same call again reaches its own child.
         self._next_child = max((index + 1 for index, _ in record.children), default=0)
@@ -2482,6 +2477,16 @@ class MinimalEngine:
             if self._stop is not None:
                 return Stopped(reason=self._stop)
         return list(recorded)
+
+    def _used_approval(self, seq: int) -> dict[str, Any]:
+        """The approval input ``seq`` was, when a box was stopped after using it: M9 lists a used
+        approval as an empty input, and closing it as one that carries nothing left the writes of
+        its turn unaccounted for. Rebuilt from the confirming call that turn made, so the turn in
+        memory is the one the person's approval started. Empty when no such call was recorded."""
+        for call in self._stored_calls:
+            if call.asked_in == seq and isinstance(call.input.get("action_id"), str):
+                return {"approved_action_id": call.input["action_id"]}
+        return {}
 
     def _owed(self, call: PriorStoredCall) -> bool:
         """Whether ``call`` belongs to a turn no earlier box finished. A finished input's turn is
