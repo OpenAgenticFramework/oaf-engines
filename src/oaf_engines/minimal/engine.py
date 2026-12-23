@@ -1189,12 +1189,14 @@ class MinimalEngine:
                     # restarts, is the limit; this is the first line (M07 rule 2).
                     current_input = queued.seq
                     # A create asked for in a new message is a new one, never an earlier message's
-                    # replayed: "make another one like it" was answered with the first agent.
-                    self._replay = {
-                        content: items
-                        for content, items in self._replay.items()
-                        if content[0] not in CREATE_TOOLS
-                    }
+                    # replayed: "make another one like it" was answered with the first agent. An
+                    # approval asks for nothing new, so there a repeat is still the first one.
+                    if "approved_action_id" not in queued.payload:
+                        self._replay = {
+                            content: items
+                            for content, items in self._replay.items()
+                            if content[0] not in CREATE_TOOLS
+                        }
                     state.budget.restart()
                     if self._turn_guard is not None:
                         self._turn_guard.restart(queued.payload.get("approved_action_id"))

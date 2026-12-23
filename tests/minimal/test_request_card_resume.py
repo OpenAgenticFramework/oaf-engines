@@ -453,32 +453,38 @@ async def test_a_resumed_box_asks_for_no_new_card_before_it_reads_the_approval()
     assert m9.published == [CARD]
 
 
-class AsksForAnotherOne(Model):
-    """Finishes input 1 from what it is shown, then repeats its create when asked for a copy."""
+class RepeatsItsCreate(Model):
+    """Finishes input 1 from what it is shown, then repeats its create on input 2."""
 
     async def chat(self, req: Any) -> ChatResponse:
         last = list(req.messages)[-1]
         said = " ".join(p.text for p in last.parts if isinstance(p, TextPart))
-        if "another one" in said:
+        if "another one" in said or "approved_action_id" in said:
             return _calls(CREATE, {"name": "Support assistant"}, 9)
         return answer("done")
 
 
-async def test_a_copy_asked_for_in_a_new_message_is_made() -> None:
-    """The resumed box holds the first create as settled. The same create in input 2 is a new
-    agent, not the first one's result handed back."""
+@pytest.mark.parametrize(
+    ("second_input", "made"),
+    [({"message": "make another one like it"}, [CREATE]), (INPUT_2, [])],
+)
+async def test_a_copy_is_made_only_when_a_message_asks_for_it(
+    second_input: dict[str, Any], made: list[str]
+) -> None:
+    """The resumed box holds the first create as settled. The same create after a new message is a
+    new agent, not the first one's result handed back; after an approval it is a repeat."""
     m9 = M9()
     services = Services()
     await _first_box(m9, services)
     spec = _spec(fencing=3)
     executor = Executor(m9)
-    built = _engine(AsksForAnotherOne(box=2), executor, m9)
+    built = _engine(RepeatsItsCreate(box=2), executor, m9)
     built._build_services = lambda spec: services
 
     async def recorded(spec: EngineRunSpec) -> Any:
         return await recover_run(spec, m9)  # type: ignore[arg-type]
 
     built._recover = recorded
-    inputs = FakeInputSource(spec.fencing, [INPUT_1, {"message": "make another one like it"}])
+    inputs = FakeInputSource(spec.fencing, [INPUT_1, second_input])
     await asyncio.wait_for(built.resume(spec, SNAPSHOT, RecordingSink(spec), inputs), timeout=10)
-    assert [c.tool_id for c in executor.calls] == [CREATE]
+    assert [c.tool_id for c in executor.calls] == made
