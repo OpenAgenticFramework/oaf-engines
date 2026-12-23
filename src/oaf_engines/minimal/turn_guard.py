@@ -66,13 +66,13 @@ from oaf_kernel.contracts.m15_assistant import (
     TURN_TEST_RUN_TOOLS,
 )
 
-__all__ = ["APPROVAL_FIRST_CODE", "BUDGET_CODE", "NOTE_FIELD", "TurnGuard"]
+__all__ = ["APPROVAL_FIRST_CODE", "BUDGET_CODE", "CARD_TOOLS", "NOTE_FIELD", "TurnGuard"]
 
 BUDGET_CODE = "assistant.turn_budget_reached"
 #: The code of a call that would leave an approval the person just gave matching nothing.
 APPROVAL_FIRST_CODE = "pending_action.changed_since_approval"
 #: The request tools whose card holds only for the draft it shows.
-_CARD_TOOLS = TURN_TEST_RUN_TOOLS | {"agents.request_publish", "workflows.request_publish"}
+CARD_TOOLS = TURN_TEST_RUN_TOOLS | {"agents.request_publish", "workflows.request_publish"}
 #: The key the guard adds to a successful result's output.
 NOTE_FIELD = "platform_note"
 
@@ -182,7 +182,7 @@ class TurnGuard:
             if action == self._approved:
                 self._approved = None
         elif self._approved is not None and (
-            tool_id in TURN_DRAFT_EDIT_TOOLS or tool_id in _CARD_TOOLS
+            tool_id in TURN_DRAFT_EDIT_TOOLS or tool_id in CARD_TOOLS
         ):
             return _refused(_APPROVAL_FIRST.format(action=self._approved), code=APPROVAL_FIRST_CODE)
         if tool_id in TURN_DRAFT_EDIT_TOOLS:

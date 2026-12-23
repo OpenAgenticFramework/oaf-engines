@@ -451,3 +451,34 @@ async def test_a_resumed_box_asks_for_no_new_card_before_it_reads_the_approval()
     await asyncio.wait_for(built.resume(spec, SNAPSHOT, sink, inputs), timeout=10)
     assert m9.cards == [CARD], f"a new card before the approval was read: {m9.cards}"
     assert m9.published == [CARD]
+
+
+class AsksForAnotherOne(Model):
+    """Finishes input 1 from what it is shown, then repeats its create when asked for a copy."""
+
+    async def chat(self, req: Any) -> ChatResponse:
+        last = list(req.messages)[-1]
+        said = " ".join(p.text for p in last.parts if isinstance(p, TextPart))
+        if "another one" in said:
+            return _calls(CREATE, {"name": "Support assistant"}, 9)
+        return answer("done")
+
+
+async def test_a_copy_asked_for_in_a_new_message_is_made() -> None:
+    """The resumed box holds the first create as settled. The same create in input 2 is a new
+    agent, not the first one's result handed back."""
+    m9 = M9()
+    services = Services()
+    await _first_box(m9, services)
+    spec = _spec(fencing=3)
+    executor = Executor(m9)
+    built = _engine(AsksForAnotherOne(box=2), executor, m9)
+    built._build_services = lambda spec: services
+
+    async def recorded(spec: EngineRunSpec) -> Any:
+        return await recover_run(spec, m9)  # type: ignore[arg-type]
+
+    built._recover = recorded
+    inputs = FakeInputSource(spec.fencing, [INPUT_1, {"message": "make another one like it"}])
+    await asyncio.wait_for(built.resume(spec, SNAPSHOT, RecordingSink(spec), inputs), timeout=10)
+    assert [c.tool_id for c in executor.calls] == [CREATE]

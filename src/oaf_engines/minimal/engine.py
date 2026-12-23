@@ -208,7 +208,7 @@ from oaf_engines.minimal.tools import (
     run_tool,
     unknown_tool_result,
 )
-from oaf_engines.minimal.turn_guard import TurnGuard
+from oaf_engines.minimal.turn_guard import CARD_TOOLS, TurnGuard
 
 __all__ = [
     "DEFAULT_MAX_STEPS",
@@ -1188,6 +1188,13 @@ class MinimalEngine:
                     # finishing keeps that input's count. The broker's count, which only M9
                     # restarts, is the limit; this is the first line (M07 rule 2).
                     current_input = queued.seq
+                    # A create asked for in a new message is a new one, never an earlier message's
+                    # replayed: "make another one like it" was answered with the first agent.
+                    self._replay = {
+                        content: items
+                        for content, items in self._replay.items()
+                        if content[0] not in CREATE_TOOLS
+                    }
                     state.budget.restart()
                     if self._turn_guard is not None:
                         self._turn_guard.restart(queued.payload.get("approved_action_id"))
@@ -2423,7 +2430,7 @@ class MinimalEngine:
             )
             recorded.append(Message(role="assistant", parts=[call]))
             recorded.append(Message(role="tool", parts=[self._result_part(call, result)]))
-            if self._turn_guard is not None and prior.tool_id in ASKING_TOOLS:
+            if self._turn_guard is not None and prior.tool_id in CARD_TOOLS:
                 # The run waited on this card and is running again, so it was answered; the answer
                 # is a later input, and an edit before then would undo it (OpenAgenticFramework#29).
                 self._turn_guard.answered((result.output or {}).get("action_id"))
