@@ -983,6 +983,8 @@ class MinimalEngine:
         self._keeps_no_data = False
         self._write_states: dict[str, str] = {}
         self._write_inputs: dict[int, int] = {}
+        #: The input this box is working on, ``0`` before the first and in a one-shot run.
+        self._input_now = 0
         #: Each unsettled row's own ledger key, as M9 wrote it (oaf-orchestrator#135). Kept rather
         #: than composed from the run, step and item: the key's string form is M9's, and a test
         #: written with the same formula could not catch a disagreement with it.
@@ -1248,6 +1250,7 @@ class MinimalEngine:
                     break
                 await self._send(sink, "run.input.accepted", {"seq": queued.seq})
                 retaken = queued.seq <= record.current_input
+                self._input_now = queued.seq
                 if queued.seq > current_input:
                     # A new input: its own budget. Re-accepting the one a resumed box is
                     # finishing keeps that input's count. The broker's count, which only M9
@@ -3035,10 +3038,20 @@ class MinimalEngine:
         in other words. Not in a run that keeps no data, whose events must not hold the input.
         """
 
+        # An unsettled write of an earlier input, proposed again in this one: it is settled here, so
+        # it is written down again as this input's. Left under the earlier one, the next box would
+        # neither show nor replay it, and the same call would go out twice.
+        taken_over = (
+            self._unsettled.get(content) == item
+            and self._write_inputs.get(item, self._input_now) < self._input_now
+        )
+
         async def mark(key: str) -> None:
-            if item in self._marked_items:
+            again = taken_over and self._write_inputs.get(item) != self._input_now
+            if item in self._marked_items and not again:
                 return
             self._marked_items.add(item)
+            self._write_inputs[item] = self._input_now
             await self._mark(sink, write_marker(item, key, content))
             if tool is None or given is None:
                 return

@@ -10,12 +10,14 @@ import pytest
 from oaf_kernel.contracts.m05_tools import ToolCall, ToolResult
 from oaf_kernel.contracts.m07_engines import EngineRunSpec
 from oaf_kernel.contracts.m09_orchestrator import LedgerDecision, OperationIntent
+from oaf_kernel.errors import ApiError
 from oaf_kernel.fakes.m05_tools import FakeToolRunner
 from oaf_kernel.fakes.m07_engines import FakeInputSource
 from oaf_kernel.providers import ChatResponse, Message, TextPart, ToolCallPart, ToolResultPart
 from oaf_kernel.providers.fake import FakeLLMProvider
 
 from oaf_engines.harness.bounded import EVENT_LIMIT_BYTES, event_bytes
+from oaf_engines.harness.ledger import LEDGER_UNREACHABLE
 from oaf_engines.harness.record import read_stored_calls, recover_run
 from tests.minimal.conftest import RecordingSink, answer
 from tests.minimal.planted import engine, spec_for
@@ -408,3 +410,24 @@ async def test_a_large_approved_call_is_marked_within_the_event_limit() -> None:
     executor, _, sink = await _run(m9, 3, ["done"], inputs)
     assert [c.input for c in executor.calls] == [big]
     assert all(event_bytes(dict(e.payload)) <= EVENT_LIMIT_BYTES for e in sink.events)
+
+
+@pytest.mark.usefixtures("with_edits")
+async def test_a_write_a_later_message_settled_is_not_made_again() -> None:
+    """Input 1's write got no answer from the ledger. Input 2 proposed it again, under the same
+    key, and settled it before the box died: it is input 2's write now."""
+    m9 = M9()
+    inputs = [{"message": "send it"}, {"message": "try again"}]
+    complete, answers = m9.complete_operation, [ApiError(LEDGER_UNREACHABLE, status=503)]
+
+    async def unanswered_once(key: str, fencing: int, outcome: Any) -> None:
+        if answers:
+            raise answers.pop()
+        await complete(key, fencing, outcome)
+
+    m9.complete_operation = unanswered_once  # type: ignore[method-assign]
+    await _run(m9, 2, [(EDIT, CHANGE), "unknown", (EDIT, CHANGE), None], inputs)
+    assert [r["state"] for r in m9.rows.values()] == ["succeeded"]
+    executor, model, _ = await _run(m9, 3, [(EDIT, CHANGE), "done"], inputs)
+    assert executor.calls == []
+    assert "already made" in _text(model.requests[0].messages[-1])

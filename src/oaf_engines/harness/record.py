@@ -57,7 +57,7 @@ cannot be done, the box stops: "could not read" is never "nothing happened".
 
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from oaf_box.agent.client import BoxClient
@@ -319,8 +319,9 @@ def read_stored_calls(events: Iterable[Mapping[str, Any]]) -> list[PriorStoredCa
     """The stored calls the run's boxes began to run, once per key, in the order they began.
 
     A key marked twice (a box stopped before the call, and the next box ran it) is one call: the
-    first marker's input is kept, and M9 served the same call both times or the digest check refused
-    it. A marker that cannot be read is the record unreadable, never a call skipped."""
+    first marker's arguments are kept, and M9 served the same call both times or the digest check
+    refused it. It belongs to the last marker's run input, the one that settled it. A marker that
+    cannot be read is the record unreadable, never a call skipped."""
     found: dict[str, PriorStoredCall] = {}
     current = 0
     marked: list[tuple[int, Mapping[str, Any]]] = []
@@ -350,7 +351,8 @@ def read_stored_calls(events: Iterable[Mapping[str, Any]]) -> list[PriorStoredCa
             )
         except (KeyError, TypeError):
             raise ApiError(RECORD_UNREADABLE, status=409) from None
-        found.setdefault(key, call)
+        first = found.get(key)
+        found[key] = call if first is None else replace(first, asked_in=asked_in)
     return list(found.values())
 
 
@@ -496,8 +498,9 @@ def read_markers(
 
 
 def read_write_inputs(events: Iterable[Mapping[str, Any]]) -> dict[int, int]:
-    """Each marked write's input: the newest ``run.input.accepted`` ``seq`` before its marker. Tells
-    one request proposed twice from the same request made again later."""
+    """Each marked write's input: the newest ``run.input.accepted`` ``seq`` before its last marker.
+    Tells one request proposed twice from the same request made again later. The last, because a
+    write left unsettled is marked again by the later input that proposes it again."""
     current = 0
     found: dict[int, int] = {}
     for event in events:
@@ -509,7 +512,7 @@ def read_write_inputs(events: Iterable[Mapping[str, Any]]) -> dict[int, int]:
             continue
         for body in _markers([event]):
             if body["kind"] == WRITE_MARKER and isinstance(body.get("item"), int):
-                found.setdefault(body["item"], current)
+                found[body["item"]] = current
     return found
 
 
