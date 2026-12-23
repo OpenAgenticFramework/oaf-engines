@@ -64,9 +64,22 @@ def test_the_input_a_box_stopped_in_is_owed_again():
     assert read_inputs_done(events) == 3
 
 
-def test_an_idle_pause_means_the_last_accepted_input_was_answered():
-    events = [_accepted(1), _accepted(2), _event("run.run.paused")]
+def test_the_last_accepted_input_is_answered_once_its_output_is_recorded():
+    events = [_accepted(1), _accepted(2), _event("run.output.produced")]
     assert read_inputs_done(events) == 2
+
+
+def test_a_pause_does_not_prove_the_last_input_was_answered():
+    """oaf-engines#28: the pause can be written while an accepted input is still unanswered, and
+    counting it as an answer lost that input."""
+    events = [_accepted(1), _event("run.output.produced"), _accepted(2), _event("run.run.paused")]
+    assert read_inputs_done(events) == 1
+
+
+def test_an_older_inputs_output_does_not_answer_the_last_one():
+    # An early box re-answered input 1 after input 2 was interrupted.
+    events = [_accepted(1), _accepted(2), _accepted(1), _event("run.output.produced")]
+    assert read_inputs_done(events) == 1
 
 
 def test_an_acceptance_after_the_pause_is_in_progress_again():

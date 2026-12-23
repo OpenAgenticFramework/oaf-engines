@@ -447,6 +447,7 @@ async def _show(
     write_state: str,
     served: dict[str, dict[str, Any]],
     history: list[Message] | None = None,
+    cut: bool = False,
 ) -> Any:
     """A box whose record says an earlier box began the stored call for row 3, and that the row
     is now ``write_state``."""
@@ -464,7 +465,9 @@ async def _show(
                     write_state,
                 ),
             ),
-            stored_calls=(PriorStoredCall(_key(3), "github.post_pull_request_review", 1, ARGS),),
+            stored_calls=(
+                PriorStoredCall(_key(3), "github.post_pull_request_review", 1, ARGS, cut=cut),
+            ),
         ),
     )
     harness = Engine()
@@ -533,11 +536,19 @@ async def test_a_result_already_remembered_is_not_shown_twice() -> None:
     assert ledger.fetched == []
 
 
-async def test_an_unsettled_stored_call_is_left_to_be_run_not_shown() -> None:
-    """A row still ``intended`` has no result to show. It is the stored-call loop's to run (when
-    M9 serves the call) or M9's to reconcile -- never answered with an invented result here."""
-    finished, ledger, _ = await _show("intended", {_key(3): _row(3, _digest_of(ARGS))})
-    assert finished == [], finished
+async def test_an_unsettled_stored_call_is_asked_about_under_its_own_key() -> None:
+    """A row still ``intended`` has no result to show. The box was stopped in that call, so the
+    same call goes to M9 again under its own item, and M9 decides (oaf-engines#29)."""
+    _, ledger, _ = await _show("intended", {_key(3): _row(3, _digest_of(ARGS))})
+    assert [(i.item_index, i.args_digest) for i in ledger.intents] == [(3, _digest_of(ARGS))]
+
+
+async def test_a_shortened_stored_call_is_never_sent() -> None:
+    """The marker of a large write holds a shortened copy: shown when settled, never made."""
+    _, ledger, _ = await _show("intended", {_key(3): _row(3, _digest_of(ARGS))}, cut=True)
+    assert ledger.intents == []
+    finished, ledger, _ = await _show("succeeded", {_key(3): _settled_row()}, cut=True)
+    assert [m.role for m in finished] == ["assistant", "tool"]
     assert ledger.intents == []
 
 
