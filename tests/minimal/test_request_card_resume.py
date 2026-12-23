@@ -44,6 +44,7 @@ from oaf_kernel.providers.types import ChatResponse
 from oaf_engines.harness.record import read_stored_calls, recover_run
 from oaf_engines.minimal import MinimalEngine
 from oaf_engines.minimal.engine import ASKING_TOOLS
+from oaf_engines.minimal.prompt import build_user_turn
 from oaf_engines.minimal.tools import ASSISTANT_PACKAGE, wire_name
 from tests.fixtures import frozen_agent, run_spec
 from tests.minimal.conftest import ProviderFactory, RecordingSink, answer
@@ -374,8 +375,11 @@ async def test_a_remembered_request_is_not_shown_again() -> None:
     await _first_box(m9, services)
     key = next(k for k, r in m9.rows.items() if r["tool"]["tool_id"] == PUBLISH)
     given = {"agent_id": AGENT, "reason": "box 1 ask 1"}
+    own, asked = build_user_turn(dict(_spec(2).task_input)), build_user_turn(INPUT_1)
+    assert own is not None and asked is not None
     services.memory[""] = [
-        Message(role="user", parts=[TextPart(text=ASK)]),
+        # As the first box stored it: the run's own input went with input 1.
+        Message(role="user", parts=[*own.parts, *asked.parts]),
         Message(
             role="assistant",
             parts=[ToolCallPart(id="call_9", name=wire_name(PUBLISH), arguments=given)],

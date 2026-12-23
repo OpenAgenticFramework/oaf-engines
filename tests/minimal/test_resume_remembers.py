@@ -7,6 +7,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from oaf_kernel.contracts.m05_tools import ToolCall, ToolResult
 from oaf_kernel.contracts.m07_engines import EngineRunSpec
 from oaf_kernel.contracts.m09_orchestrator import LedgerDecision, OperationIntent
 from oaf_kernel.fakes.m05_tools import FakeToolRunner
@@ -20,13 +21,17 @@ from tests.minimal.conftest import RecordingSink, answer
 from tests.minimal.planted import engine, spec_for
 from tests.minimal.services import Services
 from tests.minimal.test_request_card_resume import (
+    AGENT,
+    CARD,
     CREATE,
     M9,
+    PUBLISH,
     SNAPSHOT,
     Executor,
     Model,
     _as_stream,
     _calls,
+    _descriptor,
     _engine,
     _received,
     _spec,
@@ -220,3 +225,157 @@ async def test_a_run_that_keeps_no_data_does_not_record_the_input() -> None:
     )
     sink = await _stopped_box(M9(), spec)
     assert read_stored_calls(_as_stream(sink)) == []
+
+
+# --- the approval flow and later messages ---------------------------------------------------------
+
+EDIT = "agents.add_tool"
+CHANGE = {"agent_id": AGENT, "tool_id": "web.search"}
+APPROVED = {"approved_action_id": CARD}
+
+
+class Script(Model):
+    """One step per model call: a tool call, an answer, or ``None`` for the box dying there."""
+
+    def __init__(self, *steps: Any) -> None:
+        super().__init__(0)
+        self.steps = list(steps)
+
+    async def chat(self, req: Any) -> ChatResponse:
+        self.requests.append(req)
+        step = self.steps.pop(0)
+        if step is None:
+            raise asyncio.CancelledError
+        if isinstance(step, str):
+            return answer(step)
+        return _calls(step[0], step[1], 100 + len(self.requests))
+
+
+class Confirms(Executor):
+    """The confirming call answers with its ``action_id``, as the platform's tool does."""
+
+    async def execute(self, call: ToolCall) -> ToolResult:
+        self.calls.append(call)
+        action = call.input.get("action_id")
+        done: dict[str, Any] = {"ok": True}
+        if call.tool_id == PUBLISH:
+            done = {"status": "approved" if action is None else "done", "action_id": CARD}
+        return ToolResult(output=done, untrusted=False)
+
+
+@pytest.fixture
+def with_edits(monkeypatch: pytest.MonkeyPatch) -> None:
+    offered = (_descriptor(CREATE), _descriptor(PUBLISH), _descriptor(EDIT))
+    monkeypatch.setattr("tests.minimal.test_request_card_resume.DESCRIPTORS", offered)
+
+
+async def _run(
+    m9: M9, fencing: int, steps: list[Any], inputs: list[dict[str, Any]], services: Any = None
+) -> tuple[Confirms, Script, RecordingSink]:
+    spec = _spec(fencing)
+    sink, model, executor = RecordingSink(spec), Script(*steps), Confirms(m9)
+    built = _engine(model, executor, m9)
+    held = services or Services()
+    built._build_services = lambda spec: held
+
+    async def recorded(spec: EngineRunSpec) -> Any:
+        return await recover_run(spec, m9)  # type: ignore[arg-type]
+
+    built._recover = recorded
+    source = FakeInputSource(fencing, inputs)
+    if None in steps:
+        with pytest.raises(asyncio.CancelledError):
+            await built.start(spec, sink, source)
+        m9.stream.extend([_received(n + 1) for n in range(len(inputs))] + _as_stream(sink))
+    else:
+        await asyncio.wait_for(built.resume(spec, SNAPSHOT, sink, source), timeout=10)
+    return executor, model, sink
+
+
+def _interrupted(m9: M9, tool: str) -> dict[str, Any]:
+    row = next(r for r in m9.rows.values() if r["tool"]["tool_id"] == tool)
+    row["state"], row["result"] = "outcome_unknown", None
+    return row
+
+
+CONFIRM = (PUBLISH, {"agent_id": AGENT, "action_id": CARD})
+
+
+@pytest.mark.usefixtures("with_edits")
+async def test_an_approval_used_before_the_restart_does_not_block_edits() -> None:
+    m9 = M9()
+    inputs = [{"message": "approved", **APPROVED}]
+    await _run(m9, 2, [CONFIRM, None], inputs)
+    executor, _, _ = await _run(m9, 3, [(EDIT, CHANGE), "done"], inputs)
+    assert [c.tool_id for c in executor.calls] == [EDIT]
+
+
+@pytest.mark.usefixtures("with_edits")
+async def test_an_edit_interrupted_after_the_approval_still_reaches_the_ledger() -> None:
+    m9 = M9()
+    inputs = [{"message": "build and publish"}]
+    await _run(m9, 2, [CONFIRM, (EDIT, CHANGE), None], inputs)
+    row = _interrupted(m9, EDIT)
+    await _run(m9, 3, ["done"], inputs)
+    assert row is not m9.rows[row["key"]], "M9 was never asked about the interrupted edit"
+
+
+@pytest.mark.usefixtures("with_edits")
+async def test_the_guard_does_not_refuse_a_call_that_may_already_have_been_made() -> None:
+    """The card was approved as it was asked for and an edit was in flight. Refusing the edit now
+    would tell the model it was not made, when nobody knows that."""
+    m9 = M9()
+    inputs = [{"message": "build and publish"}]
+    await _run(m9, 2, [(PUBLISH, {"agent_id": AGENT}), (EDIT, CHANGE), None], inputs)
+    row = _interrupted(m9, EDIT)
+    await _run(m9, 3, ["done"], inputs)
+    assert row is not m9.rows[row["key"]], "M9 was never asked about the interrupted edit"
+
+
+@pytest.mark.usefixtures("with_edits")
+async def test_an_interrupted_write_is_not_lost_when_its_approval_is_listed_empty() -> None:
+    """M9 lists an approval already used as an empty input, which carries nothing to answer."""
+    m9 = M9()
+    build = {"message": "build it"}
+    await _run(m9, 2, ["approve it", CONFIRM, (EDIT, CHANGE), None], [build, APPROVED])
+    row = _interrupted(m9, EDIT)
+    m9.stream.append(_received(3))
+    _, model, _ = await _run(m9, 3, ["finished", "ok"], [build, {}, {"message": "go on"}])
+    assert row is not m9.rows[row["key"]], "M9 was never asked about the interrupted edit"
+    assert len(model.requests) == 2, "the interrupted turn was closed without the model"
+
+
+@pytest.mark.usefixtures("with_edits")
+async def test_the_same_write_asked_for_in_the_next_message_is_made() -> None:
+    m9 = M9()
+    first, again = {"message": "send it"}, {"message": "send the same again"}
+    await _run(m9, 2, [(EDIT, CHANGE), None], [first])
+    m9.stream.append(_received(2))
+    executor, _, _ = await _run(m9, 3, ["done", (EDIT, CHANGE), "sent"], [first, again])
+    assert len(executor.calls) == 1
+    assert len(m9.rows) == 2
+
+
+@pytest.mark.usefixtures("with_edits")
+async def test_a_call_refused_in_an_older_turn_does_not_hide_the_one_that_was_made() -> None:
+    """Input 1's edit was refused (an approval came first); input 2 made the same one."""
+    m9 = M9()
+    kept = Services()
+    inputs = [{"message": "x", **APPROVED}, {"message": "now edit"}]
+    await _run(m9, 2, [(EDIT, CHANGE), "later", (EDIT, CHANGE), None], inputs, kept)
+    assert len(m9.rows) == 1
+    _, model, _ = await _run(m9, 3, ["done"], inputs, kept)
+    assert "already made" in _text(model.requests[0].messages[-1])
+
+
+@pytest.mark.usefixtures("with_edits")
+async def test_a_large_approved_call_is_marked_within_the_event_limit() -> None:
+    m9 = M9()
+    inputs = [{"message": "go"}]
+    big = {**CHANGE, "notes": "x" * (EVENT_LIMIT_BYTES + 1)}
+    await _run(m9, 2, [(EDIT, big), None], inputs)
+    row = _interrupted(m9, EDIT)
+    row["state"], row["proposed_call"] = "intended", {"schema_version": 1, "input": big}
+    executor, _, sink = await _run(m9, 3, ["done"], inputs)
+    assert [c.input for c in executor.calls] == [big]
+    assert all(event_bytes(dict(e.payload)) <= EVENT_LIMIT_BYTES for e in sink.events)

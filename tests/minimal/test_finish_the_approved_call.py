@@ -545,8 +545,9 @@ async def test_an_unsettled_stored_call_is_asked_about_under_its_own_key() -> No
 
 async def test_a_shortened_stored_call_is_never_sent() -> None:
     """The marker of a large write holds a shortened copy: shown when settled, never made."""
-    _, ledger, _ = await _show("intended", {_key(3): _row(3, _digest_of(ARGS))}, cut=True)
+    finished, ledger, _ = await _show("intended", {_key(3): _row(3, _digest_of(ARGS))}, cut=True)
     assert ledger.intents == []
+    assert "may or may not have been made" in finished[1].parts[0].content
     finished, ledger, _ = await _show("succeeded", {_key(3): _settled_row()}, cut=True)
     assert [m.role for m in finished] == ["assistant", "tool"]
     assert ledger.intents == []

@@ -85,7 +85,13 @@ import pydantic
 from oaf_box.agent.client import args_digest
 from oaf_box.assistant_tools._api import STEPS as ASSISTANT_STEPS
 from oaf_box.library.runner import SAVE_ARTIFACT, _platform_package
-from oaf_kernel.contracts.m05_tools import ToolDescriptor, ToolError, ToolResult, ToolRunner
+from oaf_kernel.contracts.m05_tools import (
+    OUTCOME_UNKNOWN,
+    ToolDescriptor,
+    ToolError,
+    ToolResult,
+    ToolRunner,
+)
 from oaf_kernel.contracts.m06_agents import AgentVersionRef, LimitName, ModelChoice
 from oaf_kernel.contracts.m07_engines import (
     BROKER_LIMIT_CODES,
@@ -418,6 +424,12 @@ _KEY_STAND_IN = "k" * 200
 #: box shows it to the model, so it is a reminder of the call, not a copy of a large document.
 _CUT_INPUT_BYTES = 8_192
 
+#: Stands for an approval the interrupted turn had already used, which M9 lists as an empty input.
+_APPROVAL_USED = (
+    "[A person's approval arrived here and has been used. The run was restarted while you were "
+    "working on it: finish that work.]"
+)
+
 #: Follows the calls an earlier box made, in the first request of a retaken turn.
 _MADE_BEFORE = Message(
     role="user",
@@ -430,6 +442,22 @@ _MADE_BEFORE = Message(
         )
     ],
 )
+
+
+#: The result of a write the box was stopped in, when no exact copy of the call is left to ask
+#: M09 about.
+_STOPPED_IN_CALL = (
+    "the run was stopped during this call, so it may or may not have been made: check before "
+    "making it again"
+)
+
+
+def _has_result(history: Sequence[Message], call_id: str) -> bool:
+    return any(
+        isinstance(part, ToolResultPart) and part.tool_call_id == call_id
+        for message in history
+        for part in message.parts
+    )
 
 
 def _answered_turn(
@@ -1230,15 +1258,11 @@ class MinimalEngine:
                     # finishing keeps that input's count. The broker's count, which only M9
                     # restarts, is the limit; this is the first line (M07 rule 2).
                     current_input = queued.seq
-                    # A create asked for in a new message is a new one, never an earlier message's
-                    # replayed: "make another one like it" was answered with the first agent. An
-                    # approval asks for nothing new, so there a repeat is still the first one.
+                    # A write asked for in a new message is a new one, never an earlier message's
+                    # replayed: "send it again" was answered with the first result and nothing
+                    # sent. An approval asks for nothing new, so there a repeat is the first one.
                     if "approved_action_id" not in queued.payload:
-                        self._replay = {
-                            content: items
-                            for content, items in self._replay.items()
-                            if content[0] not in CREATE_TOOLS
-                        }
+                        self._replay = {}
                     state.budget.restart()
                     if self._turn_guard is not None:
                         self._turn_guard.restart(queued.payload.get("approved_action_id"))
@@ -1248,6 +1272,14 @@ class MinimalEngine:
                     *(said.parts if said else ()),
                 ]
                 pending = None
+                if (
+                    not parts
+                    and retaken
+                    and any(c.asked_in == queued.seq for c in self._stored_calls)
+                ):
+                    # M9 lists an approval already used as an empty input. This box was stopped
+                    # after using it, so the turn it started still has writes to account for.
+                    parts = [TextPart(text=_APPROVAL_USED)]
                 if not parts:
                     await self._log(sink, f"input {queued.seq} carried nothing to answer")
                     # Finished all the same: M9 marks the oldest open input at each answer, so an
@@ -1493,7 +1525,9 @@ class MinimalEngine:
         # out. It holds the pairs -- an assistant turn carrying the call, then its result -- because
         # a tool result whose call is in no preceding message is one a provider refuses.
         finished: list[Message] = []
-        outcome = await self._finish_unanswered_calls(spec, sink, state, finished, retaken=retaken)
+        outcome = await self._finish_unanswered_calls(
+            spec, sink, state, finished, retaken=retaken, turn=turn
+        )
         if not isinstance(outcome, list):
             return outcome
         # The closing line makes the model's next answer a new turn: a provider that signs its
@@ -2249,6 +2283,7 @@ class MinimalEngine:
         recorded: list[Message],
         *,
         retaken: bool = True,
+        turn: Message | None = None,
     ) -> list[Message] | Failed | Stopped | LimitReached:
         """Run the calls M9 holds an unspent approval for, from **M9's copy** of each call.
 
@@ -2286,14 +2321,14 @@ class MinimalEngine:
         reconciles it, asks a person or says it was refused, and never answers with a blind second
         send.
         """
-        outcome = await self._show_results_not_remembered(spec, sink, state, recorded)
+        outcome = await self._show_results_not_remembered(spec, sink, state, recorded, turn)
         if outcome is not None:
             return outcome
         if not self._unsettled:
             return list(recorded)
         if self._ledger is None:
             self._ledger = self._build_ledger(spec)
-        ours = {c.key: c for c in self._stored_calls if retaken and not c.cut and self._owed(c)}
+        ours = {c.key: c for c in self._stored_calls if retaken and self._owed(c)}
         # Ordered by item so a batch runs in the order the calls were proposed.
         for content, _item in sorted(self._unsettled.items(), key=lambda kv: kv[1]):
             tool_id, schema_version, digest = content
@@ -2343,6 +2378,23 @@ class MinimalEngine:
                 # M9 serves it only for a gated, approved, unspent row. Any other row is asked
                 # about only with the call this run itself recorded.
                 if key not in ours:
+                    continue
+                if ours[key].cut or args_digest(dict(ours[key].input)) != digest:
+                    # Only a shortened or masked copy is left, which must not be sent. The model
+                    # is told, so it looks before it makes the write again.
+                    call = ToolCallPart(
+                        id=stored_call_id(key),
+                        name=offered.name,
+                        arguments=dict(ours[key].input),
+                    )
+                    if not _has_result(state.history, call.id):
+                        lost = ToolResult(
+                            error=ToolError(code=OUTCOME_UNKNOWN, message=_STOPPED_IN_CALL),
+                            outcome_unknown=True,
+                            untrusted=False,
+                        )
+                        recorded.append(Message(role="assistant", parts=[call]))
+                        recorded.append(Message(role="tool", parts=[self._result_part(call, lost)]))
                     continue
                 served = {"schema_version": ours[key].schema_version, "input": ours[key].input}
             given = served.get("input")
@@ -2413,8 +2465,12 @@ class MinimalEngine:
             # stopped -- before this turn reaches memory. The result then lives only in M9's
             # ledger, and without this marker the next box cannot tell that it is owed: it asked
             # the model again, got the same call reworded, and spent the run on approvals (#76).
-            await self._mark(sink, stored_call_marker(key, tool_id, schema_version, given))
-            part, opened = await self._run_call(sink, spec, state.runner, state.offered, call)
+            fitted = self._fitted_call(key, offered, given)
+            if fitted is not None:
+                await self._mark(sink, fitted)
+            part, opened = await self._run_call(
+                sink, spec, state.runner, state.offered, call, admitted=True
+            )
             # **Recorded before the next row is tried.** A later call that raises must not take
             # earlier results with it: their effects have happened, and a result that exists only
             # in a local list is lost on the way out. Appending as we go is also what makes the
@@ -2438,6 +2494,7 @@ class MinimalEngine:
         sink: EventSink,
         state: "_TurnState",
         recorded: list[Message],
+        turn: Message | None = None,
     ) -> Stopped | None:
         """Show the model the result of each stored call an earlier box ran and never remembered.
 
@@ -2462,6 +2519,14 @@ class MinimalEngine:
             return None
         if self._ledger is None:
             self._ledger = self._build_ledger(spec)
+        # The turn being retaken, if it reached memory all the same. Only that one is looked at: the
+        # same call in an older turn, made or refused, says nothing about this one. A one-shot
+        # run's thread holds other runs' turns, so there the call is shown.
+        in_memory: list[Any] = []
+        if turn is not None and spec.definition.long_lived:
+            asked = [i for i, m in enumerate(state.history) if m.role == "user"]
+            if asked and _plain(state.history[asked[-1]]) == _plain(turn):
+                in_memory = [part for m in state.history[asked[-1] :] for part in m.parts]
         for prior in self._stored_calls:
             state_now = self._write_states.get(prior.key)
             if state_now is None or state_now in UNSETTLED_STATES or not self._owed(prior):
@@ -2485,26 +2550,15 @@ class MinimalEngine:
             )
             if offered is None:
                 continue  # no name this run can show the call under
-            if spec.definition.long_lived:
+            if any(
+                isinstance(part, ToolCallPart)
+                and part.name in (offered.name, prior.tool_id)
+                and dict(part.arguments) == dict(prior.input)
+                for part in in_memory
+            ):
                 # Remembered under the model's own call id: a call from the ordinary loop whose
-                # turn reached memory before its box was stopped (oaf-orchestrator#151). Counted,
-                # because the same call can be made in two turns: the second is remembered only
-                # when the history holds two. A one-shot run's thread holds other runs' calls,
-                # which say nothing about this one.
-                remembered = sum(
-                    isinstance(part, ToolCallPart)
-                    and part.name in (offered.name, prior.tool_id)
-                    and dict(part.arguments) == dict(prior.input)
-                    for message in state.history
-                    for part in message.parts
-                )
-                same = [
-                    c.key
-                    for c in self._stored_calls
-                    if (c.tool_id, c.input) == (prior.tool_id, prior.input)
-                ]
-                if remembered > same.index(prior.key):
-                    continue
+                # turn reached memory before its box was stopped (oaf-orchestrator#151).
+                continue
             row = await self._ledger.get_operation(prior.key)
             if not isinstance(row, Mapping) or row.get("state") in UNSETTLED_STATES:
                 continue
@@ -2533,7 +2587,11 @@ class MinimalEngine:
             if self._turn_guard is not None and prior.tool_id in CARD_TOOLS:
                 # The run waited on this card and is running again, so it was answered; the answer
                 # is a later input, and an edit before then would undo it (OpenAgenticFramework#29).
-                self._turn_guard.answered((result.output or {}).get("action_id"))
+                confirmed = prior.input.get("action_id")
+                if confirmed is None:
+                    self._turn_guard.answered((result.output or {}).get("action_id"))
+                else:
+                    self._turn_guard.used(confirmed)
             if result.untrusted and not self._marked_untrusted:
                 self._marked_untrusted = True
                 await self._send(
@@ -2552,6 +2610,8 @@ class MinimalEngine:
         runner: ToolRunner | None,
         offered: dict[str, OfferedTool],
         call: ToolCallPart,
+        *,
+        admitted: bool = False,
     ) -> tuple[ToolResultPart, dict[str, Any] | None]:
         """Run one call and report it; answer the tool result for the model, and the pull request
         when this call opened one.
@@ -2561,6 +2621,9 @@ class MinimalEngine:
         included. Never raises for the tool's sake (rule 3): an unknown name, a runner that raised,
         a tool that failed and a call a person rejected all come back as an error result the agent
         reads. Only M09 may stop the box from here — a stale claim or a revoked credential (C43).
+
+        ``admitted``: the turn guard let this call through when it was first proposed, and an
+        earlier box may have made it, so the guard is told and cannot refuse it now.
         """
         tool = offered.get(call.name)
         if tool is None or runner is None:
@@ -2602,7 +2665,7 @@ class MinimalEngine:
         guard = self._turn_guard if tool.descriptor.package == ASSISTANT_PACKAGE else None
         if guard is not None:
             refused = guard.admit(tool_call.tool_id, tool_call.input)
-            if refused is not None:
+            if refused is not None and not admitted:
                 # Past the turn's budget (OpenAgenticFramework#637): the call is not made, so
                 # nothing reaches M09 or the box. Reported here, since no executor line will be.
                 self.returned_to_agent.append(refused)
