@@ -174,13 +174,18 @@ class TurnGuard:
         if isinstance(action, str) and action not in self._used:
             self._approved = action
 
-    def admit(self, tool_id: str, args: Mapping[str, Any]) -> ToolResult | None:
-        """``None`` to make the call (and count it), else the error the model is answered with."""
-        action = args.get("action_id")
+    def used(self, action: object) -> None:
+        """A call already carried ``action``: its approval is spent and holds nothing back."""
         if isinstance(action, str):
             self._used.add(action)
             if action == self._approved:
                 self._approved = None
+
+    def admit(self, tool_id: str, args: Mapping[str, Any]) -> ToolResult | None:
+        """``None`` to make the call (and count it), else the error the model is answered with."""
+        action = args.get("action_id")
+        if isinstance(action, str):
+            self.used(action)
         elif self._approved is not None and (
             tool_id in TURN_DRAFT_EDIT_TOOLS or tool_id in CARD_TOOLS
         ):

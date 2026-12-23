@@ -34,7 +34,8 @@ EARLIER_EVENTS: list[dict[str, Any]] = [
     {"epoch": 1, "seq": 3, "type": "run.input.accepted", "payload": {"seq": 2}},
     {"epoch": 1, "seq": 4, "type": "run.input.accepted", "payload": {"seq": 3}},
     {"epoch": 1, "seq": 5, "type": "run.llm_call.started", "payload": {"step": 2}},
-    {"epoch": 1, "seq": 6, "type": "run.run.paused", "payload": {}},
+    {"epoch": 1, "seq": 6, "type": "run.output.produced", "payload": {"answer": "three"}},
+    {"epoch": 1, "seq": 7, "type": "run.run.paused", "payload": {}},
 ]
 
 

@@ -41,9 +41,10 @@ from oaf_kernel.fakes.m07_engines import FakeInputSource
 from oaf_kernel.providers import Message, TextPart, ToolCallPart, ToolResultPart
 from oaf_kernel.providers.types import ChatResponse
 
-from oaf_engines.harness.record import STORED_CALL_MARKER, read_stored_calls, recover_run
+from oaf_engines.harness.record import read_stored_calls, recover_run
 from oaf_engines.minimal import MinimalEngine
 from oaf_engines.minimal.engine import ASKING_TOOLS
+from oaf_engines.minimal.prompt import build_user_turn
 from oaf_engines.minimal.tools import ASSISTANT_PACKAGE, wire_name
 from tests.fixtures import frozen_agent, run_spec
 from tests.minimal.conftest import ProviderFactory, RecordingSink, answer
@@ -346,24 +347,12 @@ async def test_a_request_tool_is_marked_before_it_runs() -> None:
     m9 = M9()
     sink = await _first_box(m9, Services())
     stored = read_stored_calls(_as_stream(sink))
-    assert [(c.tool_id, c.input.get("reason")) for c in stored] == [(PUBLISH, "box 1 ask 1")], (
-        stored
-    )
+    assert [(c.tool_id, c.input.get("reason")) for c in stored] == [
+        (CREATE, None),
+        (PUBLISH, "box 1 ask 1"),
+    ], stored
     publish_key = next(k for k, r in m9.rows.items() if r["tool"]["tool_id"] == PUBLISH)
-    assert stored[0].key == publish_key
-
-
-async def test_a_create_call_is_not_marked_as_a_stored_call() -> None:
-    """The control: only the tools that ask a person are marked; ``agents.create`` keeps its
-    write marker alone (a gated create gets its stored-call marker on the approved path)."""
-    m9 = M9()
-    sink = await _first_box(m9, Services())
-    markers = [
-        e.payload.get("line", "")
-        for e in sink.events
-        if e.type == "run.log.appended" and STORED_CALL_MARKER in e.payload.get("line", "")
-    ]
-    assert len(markers) == 1 and PUBLISH in markers[0], markers
+    assert stored[1].key == publish_key
 
 
 def test_the_asking_tools_are_the_request_tools() -> None:
@@ -378,17 +367,6 @@ def test_the_asking_tools_are_the_request_tools() -> None:
     assert not any(t.count(".") != 1 for t in ASKING_TOOLS)
 
 
-async def test_the_confirming_call_is_not_marked() -> None:
-    """With ``action_id`` the request tool makes the confirmed call, which never waits on a
-    person: its turn is remembered, so a stored-call marker would show it a second time."""
-    m9 = M9()
-    services = Services()
-    await _first_box(m9, services)
-    _, sink, _, _ = await _resumed_box(m9, services)
-    stored = read_stored_calls(_as_stream(sink))
-    assert [c.input.get("action_id") for c in stored] == [], stored
-
-
 async def test_a_remembered_request_is_not_shown_again() -> None:
     """A request whose turn reached memory before the box stopped is in the history under the
     model's own call id; the next box does not show its stored answer a second time."""
@@ -397,8 +375,11 @@ async def test_a_remembered_request_is_not_shown_again() -> None:
     await _first_box(m9, services)
     key = next(k for k, r in m9.rows.items() if r["tool"]["tool_id"] == PUBLISH)
     given = {"agent_id": AGENT, "reason": "box 1 ask 1"}
+    own, asked = build_user_turn(dict(_spec(2).task_input)), build_user_turn(INPUT_1)
+    assert own is not None and asked is not None
     services.memory[""] = [
-        Message(role="user", parts=[TextPart(text=ASK)]),
+        # As the first box stored it: the run's own input went with input 1.
+        Message(role="user", parts=[*own.parts, *asked.parts]),
         Message(
             role="assistant",
             parts=[ToolCallPart(id="call_9", name=wire_name(PUBLISH), arguments=given)],

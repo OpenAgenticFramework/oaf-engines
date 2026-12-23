@@ -85,7 +85,13 @@ import pydantic
 from oaf_box.agent.client import args_digest
 from oaf_box.assistant_tools._api import STEPS as ASSISTANT_STEPS
 from oaf_box.library.runner import SAVE_ARTIFACT, _platform_package
-from oaf_kernel.contracts.m05_tools import ToolDescriptor, ToolError, ToolResult, ToolRunner
+from oaf_kernel.contracts.m05_tools import (
+    OUTCOME_UNKNOWN,
+    ToolDescriptor,
+    ToolError,
+    ToolResult,
+    ToolRunner,
+)
 from oaf_kernel.contracts.m06_agents import AgentVersionRef, LimitName, ModelChoice
 from oaf_kernel.contracts.m07_engines import (
     BROKER_LIMIT_CODES,
@@ -109,6 +115,7 @@ from oaf_kernel.contracts.m07_engines import (
 from oaf_kernel.contracts.m09_orchestrator import (
     OperationIntent,
     ProposedCall,
+    RunInput,
     StartRunRequest,
 )
 from oaf_kernel.errors import ApiError
@@ -413,6 +420,54 @@ _MARKER_LINE_ROOM = 256
 #: Stands in for the ledger key M09 has not yet answered, when an asking call's marker is measured
 #: before ``beginOperation``. Longer than any key M09 issues, so the measure is never short.
 _KEY_STAND_IN = "k" * 200
+#: What a write's input is shortened to when its stored-call marker cannot hold it whole. The next
+#: box shows it to the model, so it is a reminder of the call, not a copy of a large document.
+_CUT_INPUT_BYTES = 8_192
+
+#: Follows the calls an earlier box made, in the first request of a retaken turn.
+_MADE_BEFORE = Message(
+    role="user",
+    parts=[
+        TextPart(
+            text=(
+                "[The run was restarted. The calls above were already made for this message. "
+                "Go on from their results and do not make them again.]"
+            )
+        )
+    ],
+)
+
+
+#: The result of a write the box was stopped in, when no exact copy of the call is left to ask
+#: M09 about.
+_STOPPED_IN_CALL = (
+    "the run was stopped during this call, so it may or may not have been made: check before "
+    "making it again"
+)
+
+
+def _has_result(history: Sequence[Message], call_id: str) -> bool:
+    return any(
+        isinstance(part, ToolResultPart) and part.tool_call_id == call_id
+        for message in history
+        for part in message.parts
+    )
+
+
+def _answered_turn(
+    own: Message | None, queued: RunInput, answers: Mapping[int, str]
+) -> list[Message]:
+    """An input an earlier box answered, as the turn it was: what was asked (with the run's own
+    input ``own``, which went with the first) and what was answered."""
+    said = build_user_turn(dict(queued.payload or {}))
+    parts = [*(own.parts if own is not None else ()), *(said.parts if said else ())]
+    if not parts:
+        return []
+    answered = answers.get(queued.seq) or "[Answered earlier; the answer was not kept as text.]"
+    return [
+        Message(role="user", parts=parts),
+        Message(role="assistant", parts=[TextPart(text=answered)]),
+    ]
 
 
 def _row_content(row: Mapping[str, Any]) -> Content | None:
@@ -925,7 +980,11 @@ class MinimalEngine:
         #: The stored calls earlier boxes of this run began to run (``RunRecord.stored_calls``), and
         #: the writes' states by key, so a result such a box got and never remembered is shown.
         self._stored_calls: tuple[PriorStoredCall, ...] = ()
+        self._keeps_no_data = False
         self._write_states: dict[str, str] = {}
+        self._write_inputs: dict[int, int] = {}
+        #: The input this box is working on, ``0`` before the first and in a one-shot run.
+        self._input_now = 0
         #: Each unsettled row's own ledger key, as M9 wrote it (oaf-orchestrator#135). Kept rather
         #: than composed from the run, step and item: the key's string form is M9's, and a test
         #: written with the same formula could not catch a disagreement with it.
@@ -1174,33 +1233,45 @@ class MinimalEngine:
                     # Answered by an earlier box of this run: its turn is already in the memory
                     # this box loaded. Not accepted again and not answered again (#76: every
                     # resume re-answered the whole conversation and never reached the new input).
+                    if spec.memory_binding.kind == "none":
+                        # No memory holds that turn, so the model would answer the next input
+                        # without it (oaf-engines#28): rebuilt from the input and the answer the
+                        # run's events recorded, and never asked again.
+                        own = turn if not state.history_rebuilt else None
+                        state.history_rebuilt = True
+                        state.history.extend(_answered_turn(own, queued, record.answers))
                     continue
                 if queued is None:
                     if pending is not None:
-                        outcome = await self._user_turn(spec, sink, state, pending)
+                        outcome = await self._user_turn(spec, sink, state, pending, retaken=True)
                         if outcome is not None:
                             return outcome
                         worked = pending
                     break
                 await self._send(sink, "run.input.accepted", {"seq": queued.seq})
+                retaken = queued.seq <= record.current_input
+                self._input_now = queued.seq
                 if queued.seq > current_input:
                     # A new input: its own budget. Re-accepting the one a resumed box is
                     # finishing keeps that input's count. The broker's count, which only M9
                     # restarts, is the limit; this is the first line (M07 rule 2).
                     current_input = queued.seq
-                    # A create asked for in a new message is a new one, never an earlier message's
-                    # replayed: "make another one like it" was answered with the first agent. An
-                    # approval asks for nothing new, so there a repeat is still the first one.
-                    if "approved_action_id" not in queued.payload:
-                        self._replay = {
-                            content: items
-                            for content, items in self._replay.items()
-                            if content[0] not in CREATE_TOOLS
-                        }
                     state.budget.restart()
                     if self._turn_guard is not None:
                         self._turn_guard.restart(queued.payload.get("approved_action_id"))
-                said = build_user_turn(dict(queued.payload))
+                payload = dict(queued.payload)
+                if retaken and not payload:
+                    payload = self._used_approval(queued.seq)
+                if payload and "approved_action_id" not in payload:
+                    # A write asked for in a new message is a new one, never an earlier message's
+                    # replayed: "send it again" was answered with the first result and nothing
+                    # sent. Only this input's own writes are replayed, when a box was stopped in
+                    # it. An approval asks for nothing new, so there a repeat is the first one.
+                    self._replay = {
+                        content: [i for i in items if self._write_inputs.get(i, 0) == queued.seq]
+                        for content, items in self._replay.items()
+                    }
+                said = build_user_turn(payload)
                 parts = [
                     *(pending.parts if pending is not None else ()),
                     *(said.parts if said else ()),
@@ -1213,7 +1284,7 @@ class MinimalEngine:
                     await self._send(sink, "run.output.produced", {"file_ids": []})
                     continue
                 current = Message(role="user", parts=parts)
-                outcome = await self._user_turn(spec, sink, state, current)
+                outcome = await self._user_turn(spec, sink, state, current, retaken=retaken)
                 if outcome is not None:
                     return outcome
                 worked = current
@@ -1249,7 +1320,7 @@ class MinimalEngine:
                 return await self._fail(sink, "engine.gave_up", "the run had no input to answer")
         else:
             assert turn is not None
-            outcome = await self._user_turn(spec, sink, state, turn)
+            outcome = await self._user_turn(spec, sink, state, turn, retaken=True)
             if outcome is not None:
                 return outcome
             unread = _nothing_read(self.web_reads)
@@ -1410,12 +1481,22 @@ class MinimalEngine:
         )
 
     async def _user_turn(
-        self, spec: EngineRunSpec, sink: EventSink, state: "_TurnState", turn: Message
+        self,
+        spec: EngineRunSpec,
+        sink: EventSink,
+        state: "_TurnState",
+        turn: Message,
+        *,
+        retaken: bool,
     ) -> EngineOutcome | None:
         """One user turn: the tool loop until the model answers in text. ``None`` when it answered
         (``state.response``); the outcome that ends the run otherwise. The turn — the user's own
         words, every tool call and result, and the answer — is added to the history and, when the
-        run is bound to memory, appended there."""
+        run is bound to memory, appended there.
+
+        ``retaken``: this is the turn an earlier box may have been stopped in, so the writes that
+        box made answer **this** message. They go after it, where they happened (oaf-engines#29):
+        in front of it they read as an older exchange and the model made them again."""
         definition = spec.definition
         model = definition.model.model
         extras: list[str] = []
@@ -1441,20 +1522,25 @@ class MinimalEngine:
         # out. It holds the pairs -- an assistant turn carrying the call, then its result -- because
         # a tool result whose call is in no preceding message is one a provider refuses.
         finished: list[Message] = []
-        outcome = await self._finish_unanswered_calls(spec, sink, state, finished)
+        outcome = await self._finish_unanswered_calls(
+            spec, sink, state, finished, retaken=retaken, turn=turn
+        )
         if not isinstance(outcome, list):
             return outcome
+        # The closing line makes the model's next answer a new turn: a provider that signs its
+        # reasoning refuses to go on from tool calls whose signature this box does not have. It is
+        # for this request only and is not remembered.
+        shown = [sent, *finished, _MADE_BEFORE] if retaken and finished else [*finished, sent]
         messages: list[Message] = [
             *([system] if system is not None else []),
             *for_replay(state.history),
-            *finished,
-            sent,
+            *shown,
         ]
         # **The result is remembered, not only shown.** ``added`` is what gets appended to the
         # conversation, so a result left out of it would be made, shown to this model once, and
         # lost: the next resume would replay the same dangling call and the loop would start again
         # one row later. A round found exactly that.
-        added: list[Message] = [*finished, turn]
+        added: list[Message] = [turn, *finished] if retaken else [*finished, turn]
         while True:
             request = ChatRequest(
                 model=model.model_name,
@@ -1731,7 +1817,9 @@ class MinimalEngine:
         self._marked_items = {w.item for w in record.writes}
         self._inputs_done = record.inputs_done
         self._stored_calls = record.stored_calls
+        self._keeps_no_data = spec.definition.summary_only
         self._write_states = {w.key: w.state for w in record.writes}
+        self._write_inputs = {w.item: w.input for w in record.writes}
         # Child calls: new indexes come after every index an earlier box used, so a key is never
         # reused for a different child; the same call again reaches its own child.
         self._next_child = max((index + 1 for index, _ in record.children), default=0)
@@ -2191,6 +2279,9 @@ class MinimalEngine:
         sink: EventSink,
         state: "_TurnState",
         recorded: list[Message],
+        *,
+        retaken: bool = True,
+        turn: Message | None = None,
     ) -> list[Message] | Failed | Stopped | LimitReached:
         """Run the calls M9 holds an unspent approval for, from **M9's copy** of each call.
 
@@ -2220,14 +2311,22 @@ class MinimalEngine:
         a row whose `proceeded` is already true **is asked about and serves no call** -- M9
         withholds it, because such a row may have dispatched and is M9's to reconcile. This asks
         per row and lets M9 decide; it does not decide for itself which rows are eligible.
+
+        **An interrupted write of the turn being retaken is asked about again too**
+        (oaf-engines#29). A box that died with a write in flight left a row nobody can call done.
+        Left to the model, the same write came back in other words, which is another key and so a
+        second effect. The call this box recorded is proposed again under **its own** key: M9 then
+        reconciles it, asks a person or says it was refused, and never answers with a blind second
+        send.
         """
-        outcome = await self._show_results_not_remembered(spec, sink, state, recorded)
+        outcome = await self._show_results_not_remembered(spec, sink, state, recorded, turn)
         if outcome is not None:
             return outcome
         if not self._unsettled:
             return list(recorded)
         if self._ledger is None:
             self._ledger = self._build_ledger(spec)
+        ours = {c.key: c for c in self._stored_calls if retaken and self._owed(c)}
         # Ordered by item so a batch runs in the order the calls were proposed.
         for content, _item in sorted(self._unsettled.items(), key=lambda kv: kv[1]):
             tool_id, schema_version, digest = content
@@ -2272,8 +2371,30 @@ class MinimalEngine:
             if not isinstance(row, Mapping):
                 continue
             served = row.get("proposed_call")
+            approved = isinstance(served, Mapping)
             if not isinstance(served, Mapping):
-                continue  # M9 serves it only for a gated, approved, unspent row
+                # M9 serves it only for a gated, approved, unspent row. Any other row is asked
+                # about only with the call this run itself recorded.
+                if key not in ours:
+                    continue
+                if ours[key].cut or args_digest(dict(ours[key].input)) != digest:
+                    # Only a shortened or masked copy is left, which must not be sent. The model
+                    # is told, so it looks before it makes the write again.
+                    call = ToolCallPart(
+                        id=stored_call_id(key),
+                        name=offered.name,
+                        arguments=dict(ours[key].input),
+                    )
+                    if not _has_result(state.history, call.id):
+                        lost = ToolResult(
+                            error=ToolError(code=OUTCOME_UNKNOWN, message=_STOPPED_IN_CALL),
+                            outcome_unknown=True,
+                            untrusted=False,
+                        )
+                        recorded.append(Message(role="assistant", parts=[call]))
+                        recorded.append(Message(role="tool", parts=[self._result_part(call, lost)]))
+                    continue
+                served = {"schema_version": ours[key].schema_version, "input": ours[key].input}
             given = served.get("input")
             if not isinstance(given, Mapping):
                 continue
@@ -2329,15 +2450,25 @@ class MinimalEngine:
             await self._send_optional(
                 sink,
                 "run.progress.reported",
-                {"message": f"running the approved {tool_id} call this run already proposed"},
+                {
+                    "message": (
+                        f"running the approved {tool_id} call this run already proposed"
+                        if approved
+                        else f"checking the {tool_id} call this run was stopped in"
+                    )
+                },
             )
             # **Written before the call runs.** The call can put the run back to ``waiting`` (an
             # assistant tool that asks the person something), and a waiting run has its box
             # stopped -- before this turn reaches memory. The result then lives only in M9's
             # ledger, and without this marker the next box cannot tell that it is owed: it asked
             # the model again, got the same call reworded, and spent the run on approvals (#76).
-            await self._mark(sink, stored_call_marker(key, tool_id, schema_version, given))
-            part, opened = await self._run_call(sink, spec, state.runner, state.offered, call)
+            fitted = self._fitted_call(key, offered, given)
+            if fitted is not None:
+                await self._mark(sink, fitted)
+            part, opened = await self._run_call(
+                sink, spec, state.runner, state.offered, call, admitted=True
+            )
             # **Recorded before the next row is tried.** A later call that raises must not take
             # earlier results with it: their effects have happened, and a result that exists only
             # in a local list is lost on the way out. Appending as we go is also what makes the
@@ -2350,12 +2481,28 @@ class MinimalEngine:
                 return Stopped(reason=self._stop)
         return list(recorded)
 
+    def _used_approval(self, seq: int) -> dict[str, Any]:
+        """The approval input ``seq`` was, when a box was stopped after using it: M9 lists a used
+        approval as an empty input, and closing it as one that carries nothing left the writes of
+        its turn unaccounted for. Rebuilt from the confirming call that turn made, so the turn in
+        memory is the one the person's approval started. Empty when no such call was recorded."""
+        for call in self._stored_calls:
+            if call.asked_in == seq and isinstance(call.input.get("action_id"), str):
+                return {"approved_action_id": call.input["action_id"]}
+        return {}
+
+    def _owed(self, call: PriorStoredCall) -> bool:
+        """Whether ``call`` belongs to a turn no earlier box finished. A finished input's turn is
+        in memory already, or its thread no longer reaches back that far."""
+        return call.asked_in == 0 or call.asked_in > self._inputs_done
+
     async def _show_results_not_remembered(
         self,
         spec: EngineRunSpec,
         sink: EventSink,
         state: "_TurnState",
         recorded: list[Message],
+        turn: Message | None = None,
     ) -> Stopped | None:
         """Show the model the result of each stored call an earlier box ran and never remembered.
 
@@ -2380,9 +2527,17 @@ class MinimalEngine:
             return None
         if self._ledger is None:
             self._ledger = self._build_ledger(spec)
+        # The turn being retaken, if it reached memory all the same. Only that one is looked at: the
+        # same call in an older turn, made or refused, says nothing about this one. A one-shot
+        # run's thread holds other runs' turns, so there the call is shown.
+        in_memory: list[Any] = []
+        if turn is not None and spec.definition.long_lived:
+            asked = [i for i, m in enumerate(state.history) if m.role == "user"]
+            if asked and _plain(state.history[asked[-1]]) == _plain(turn):
+                in_memory = [part for m in state.history[asked[-1] :] for part in m.parts]
         for prior in self._stored_calls:
             state_now = self._write_states.get(prior.key)
-            if state_now is None or state_now in UNSETTLED_STATES:
+            if state_now is None or state_now in UNSETTLED_STATES or not self._owed(prior):
                 continue
             call_id = stored_call_id(prior.key)
             answered_as = {call_id, legacy_stored_call_id(prior.key)}
@@ -2405,10 +2560,9 @@ class MinimalEngine:
                 continue  # no name this run can show the call under
             if any(
                 isinstance(part, ToolCallPart)
-                and part.name == offered.name
+                and part.name in (offered.name, prior.tool_id)
                 and dict(part.arguments) == dict(prior.input)
-                for message in state.history
-                for part in message.parts
+                for part in in_memory
             ):
                 # Remembered under the model's own call id: a call from the ordinary loop whose
                 # turn reached memory before its box was stopped (oaf-orchestrator#151).
@@ -2425,17 +2579,27 @@ class MinimalEngine:
                 "run.progress.reported",
                 {
                     "message": (
-                        f"the approved {prior.tool_id} call an earlier box ran was not remembered; "
+                        f"the {prior.tool_id} call an earlier box ran was not remembered; "
                         "showing its stored result"
                     )
                 },
             )
             recorded.append(Message(role="assistant", parts=[call]))
             recorded.append(Message(role="tool", parts=[self._result_part(call, result)]))
+            # What the call made is still this run's output: the model has no reason to call again.
+            saved = _saved_file(offered.descriptor, result)
+            if saved is not None and saved not in self.saved_files:
+                self.saved_files.append(saved)
+            if prior.tool_id == "git.open_pull_request" and result.error is None:
+                state.pull_request = await self._pull_request(spec, result) or state.pull_request
             if self._turn_guard is not None and prior.tool_id in CARD_TOOLS:
                 # The run waited on this card and is running again, so it was answered; the answer
                 # is a later input, and an edit before then would undo it (OpenAgenticFramework#29).
-                self._turn_guard.answered((result.output or {}).get("action_id"))
+                confirmed = prior.input.get("action_id")
+                if confirmed is None:
+                    self._turn_guard.answered((result.output or {}).get("action_id"))
+                else:
+                    self._turn_guard.used(confirmed)
             if result.untrusted and not self._marked_untrusted:
                 self._marked_untrusted = True
                 await self._send(
@@ -2454,6 +2618,8 @@ class MinimalEngine:
         runner: ToolRunner | None,
         offered: dict[str, OfferedTool],
         call: ToolCallPart,
+        *,
+        admitted: bool = False,
     ) -> tuple[ToolResultPart, dict[str, Any] | None]:
         """Run one call and report it; answer the tool result for the model, and the pull request
         when this call opened one.
@@ -2463,6 +2629,9 @@ class MinimalEngine:
         included. Never raises for the tool's sake (rule 3): an unknown name, a runner that raised,
         a tool that failed and a call a person rejected all come back as an error result the agent
         reads. Only M09 may stop the box from here — a stale claim or a revoked credential (C43).
+
+        ``admitted``: the turn guard let this call through when it was first proposed, and an
+        earlier box may have made it, so the guard is told and cannot refuse it now.
         """
         tool = offered.get(call.name)
         if tool is None or runner is None:
@@ -2504,7 +2673,7 @@ class MinimalEngine:
         guard = self._turn_guard if tool.descriptor.package == ASSISTANT_PACKAGE else None
         if guard is not None:
             refused = guard.admit(tool_call.tool_id, tool_call.input)
-            if refused is not None:
+            if refused is not None and not admitted:
                 # Past the turn's budget (OpenAgenticFramework#637): the call is not made, so
                 # nothing reaches M09 or the box. Reported here, since no executor line will be.
                 self.returned_to_agent.append(refused)
@@ -2824,6 +2993,24 @@ class MinimalEngine:
             },
         )
 
+    def _fitted_call(self, key: str, tool: Any, given: Mapping[str, Any]) -> Marker | None:
+        """The stored-call marker of a write that asks nobody: whole when it fits one event, else
+        with its input shortened and marked ``cut``, so a later box can show the call but never
+        make it from the copy. ``None`` when no useful copy fits."""
+
+        def size(marker: Marker) -> int:
+            return event_bytes(self._masked({MARKER_FIELD: marker, "line": ""})) + _MARKER_LINE_ROOM
+
+        pin = tool.pin
+        marker = stored_call_marker(key, pin.tool_id, pin.schema_version, given)
+        if size(marker) <= EVENT_LIMIT_BYTES:
+            return marker
+        short = bound_event({"input": dict(given)}, budget=_CUT_INPUT_BYTES)["input"]
+        if not isinstance(short, Mapping):
+            return None
+        marker = stored_call_marker(key, pin.tool_id, pin.schema_version, short, cut=True)
+        return marker if size(marker) <= EVENT_LIMIT_BYTES else None
+
     def _write_marker(
         self,
         sink: EventSink,
@@ -2845,18 +3032,37 @@ class MinimalEngine:
         new digest, so a new card), and the approval -- the run's next input -- was never reached.
         With it, ``_show_results_not_remembered`` hands the next box the stored answer, the model
         finishes the input, and the box takes the approval.
+
+        **So is every other write** (oaf-engines#29): a box stopped later in the same turn, for
+        any reason, left the next one unable to say what had been done, and the model did it again
+        in other words. Not in a run that keeps no data, whose events must not hold the input.
         """
 
+        # An unsettled write of an earlier input, proposed again in this one: it is settled here, so
+        # it is written down again as this input's. Left under the earlier one, the next box would
+        # neither show nor replay it, and the same call would go out twice.
+        taken_over = (
+            self._unsettled.get(content) == item
+            and self._write_inputs.get(item, self._input_now) < self._input_now
+        )
+
         async def mark(key: str) -> None:
-            if item in self._marked_items:
+            again = taken_over and self._write_inputs.get(item) != self._input_now
+            if item in self._marked_items and not again:
                 return
             self._marked_items.add(item)
+            self._write_inputs[item] = self._input_now
             await self._mark(sink, write_marker(item, key, content))
-            if tool is not None and given is not None and _marks_stored_call(tool, given):
-                await self._mark(
-                    sink,
-                    stored_call_marker(key, tool.pin.tool_id, tool.pin.schema_version, given),
-                )
+            if tool is None or given is None:
+                return
+            if _marks_stored_call(tool, given):
+                marker = stored_call_marker(key, tool.pin.tool_id, tool.pin.schema_version, given)
+            else:
+                fitted = None if self._keeps_no_data else self._fitted_call(key, tool, given)
+                if fitted is None:
+                    return
+                marker = fitted
+            await self._mark(sink, marker)
 
         return mark
 
@@ -3382,6 +3588,8 @@ class _TurnState:
     pull_request: dict[str, Any] | None = None
     response: ChatResponse | None = None
     messages: list[Message] = field(default_factory=list)
+    #: Whether a skipped input was put back in ``history``: the run's own went with the first.
+    history_rebuilt: bool = False
 
 
 #: Why a run whose answer stopped at the model's output limit failed (#17). What came is the start

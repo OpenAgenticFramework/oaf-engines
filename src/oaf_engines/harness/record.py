@@ -41,14 +41,14 @@ that forgets:
   after its first call made something. An effect marker with no done marker is an effect whose
   outcome nobody knows, and it is never sent again.
 
-* before a resumed box runs a call M9 stored for an approval (``MinimalEngine.
-  _finish_unanswered_calls``), it writes a **stored call marker** ``oaf.stored_call {"key",
-  "tool_id", "schema_version", "input"}``: which row it is about to run, and the call as M9 served
-  it. A box that runs it can be stopped before its turn reaches memory -- the call itself may put
-  the run back to ``waiting`` (an assistant tool that asks the person something), and a waiting run
-  has its box stopped -- so the result would otherwise exist only in M9's ledger. The next box reads
-  the marker, finds the row settled, and shows the model the result from the ledger, never running
-  the call again (OpenAgenticFramework#76).
+* before a write/act call runs, and before a resumed box runs a call M9 stored for an approval
+  (``MinimalEngine._finish_unanswered_calls``), the engine writes a **stored call marker**
+  ``oaf.stored_call {"key", "tool_id", "schema_version", "input"}``: which row it is about to run,
+  and the call as M9 served it. A box that runs it can be stopped before its turn reaches memory --
+  the call itself may put the run back to ``waiting`` (an assistant tool that asks the person
+  something), and a waiting run has its box stopped -- so the result would otherwise exist only in
+  M9's ledger. The next box reads the marker, finds the row settled, and shows the model the result
+  from the ledger, never running the call again (OpenAgenticFramework#76).
 
 On resume ``recover_run`` reads the run's own stream (``listRunEvents``) for every marker, then
 reads each marked item's entry from M09's ledger (``getOperation``) for its state. If either read
@@ -57,7 +57,7 @@ cannot be done, the box stops: "could not read" is never "nothing happened".
 
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from oaf_box.agent.client import BoxClient
@@ -89,6 +89,7 @@ __all__ = [
     "effect_made_marker",
     "effect_marker",
     "marker_payload",
+    "read_answers",
     "read_effects",
     "read_inputs_done",
     "read_markers",
@@ -158,6 +159,10 @@ class PriorStoredCall:
     tool_id: str
     schema_version: int
     input: Mapping[str, Any]
+    #: The input was too large for one event, so ``input`` is a shortened copy: shown, never run.
+    cut: bool = False
+    #: The run input whose turn made it: the newest accepted before its marker, ``0`` for none.
+    asked_in: int = 0
 
 
 @dataclass(frozen=True)
@@ -189,6 +194,9 @@ class RunRecord:
     #: since the acceptance that started it (``read_input_steps``). ``max_steps`` is per input.
     current_input: int = 0
     input_steps: int = 0
+    #: What earlier boxes answered to each finished input, by ``seq`` (``read_answers``): a run with
+    #: no memory binding rebuilds the turns it skips from it (oaf-engines#28).
+    answers: Mapping[int, str] = field(default_factory=dict)
 
 
 def child_marker(index: int, content: Content) -> Marker:
@@ -206,9 +214,8 @@ def child_marker(index: int, content: Content) -> Marker:
 INPUT_ACCEPTED = "run.input.accepted"
 #: M9's event for an input it queued for the run, in the transaction that queues it.
 INPUT_RECEIVED = "run.input.received"
-#: M9's event for a long-lived run it paused while idle (design 6.6): every input it had accepted
-#: was answered, since an engine takes inputs one at a time and pauses only between them.
-RUN_PAUSED = "run.run.paused"
+#: What a long-lived run's box sends when it has answered an input (M07 rule 2).
+OUTPUT_PRODUCED = "run.output.produced"
 
 
 def _seq_of(event: Mapping[str, Any]) -> int | None:
@@ -247,6 +254,30 @@ def read_input_steps(events: Iterable[Mapping[str, Any]]) -> tuple[int, int]:
     return current, steps
 
 
+def _output_of(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    payload = event.get("payload")
+    return payload if isinstance(payload, Mapping) else {}
+
+
+def read_answers(events: Iterable[Mapping[str, Any]]) -> dict[int, str]:
+    """The answer of each input earlier boxes of a long-lived run **finished**, by ``seq``: the
+    first ``run.output.produced`` after its acceptance (M07 rule 2, oaf-orchestrator#152). ``""``
+    when the output carried no answer text. A ``seq`` that is not a positive int is unreadable."""
+    current = 0
+    answers: dict[int, str] = {}
+    for event in events:
+        kind = event.get("type")
+        if kind == INPUT_ACCEPTED:
+            seq = _output_of(event).get("seq")
+            if type(seq) is not int or seq < 1:
+                raise ApiError(RECORD_UNREADABLE, status=409)
+            current = seq
+        elif kind == OUTPUT_PRODUCED and current:
+            said = _output_of(event).get("answer")
+            answers.setdefault(current, said if isinstance(said, str) else "")
+    return answers
+
+
 def read_inputs_done(events: Iterable[Mapping[str, Any]]) -> int:
     """The highest input ``seq`` earlier boxes of a long-lived run **finished**, from its events.
 
@@ -258,31 +289,15 @@ def read_inputs_done(events: Iterable[Mapping[str, Any]]) -> int:
     same place it started.
 
     An engine takes inputs one at a time, in ``seq`` order (rule 2), so accepting an input means
-    the one before it was answered. The **last** accepted input is answered only if the run was
-    paused after accepting it (an idle pause, ``run.run.paused``); otherwise the box stopped in
-    the middle of it -- waiting on a person's approval, or torn down -- and the resumed box must
-    take it again to finish it. So the answer is the last accepted ``seq``, or the one before it.
-
-    Only event **types** and the accepted ``seq`` are read, never a log line. A ``seq`` that is not
-    a positive int is unreadable, not "no input": guessing low re-answers, guessing high skips.
+    the one before it was answered. The **last** accepted input is answered only if its own
+    ``run.output.produced`` followed. A pause proves nothing (oaf-engines#28): ``run.run.paused``
+    is M9's event and can be written while an accepted input is still unanswered, and counting it
+    lost that input. So the answer is the last accepted ``seq``, or the one before it.
     """
-    last_accepted = 0
-    paused_since = False
-    for event in events:
-        kind = event.get("type")
-        if kind == INPUT_ACCEPTED:
-            payload = event.get("payload")
-            seq = payload.get("seq") if isinstance(payload, Mapping) else None
-            if type(seq) is not int or seq < 1:
-                raise ApiError(RECORD_UNREADABLE, status=409)
-            if seq >= last_accepted:
-                last_accepted = seq
-                paused_since = False
-        elif kind == RUN_PAUSED:
-            paused_since = True
-    if last_accepted == 0:
-        return 0
-    return last_accepted if paused_since else last_accepted - 1
+    events = list(events)
+    answers = read_answers(events)
+    last = max((_seq_of(e) or 0 for e in events if e.get("type") == INPUT_ACCEPTED), default=0)
+    return last if last in answers else max(last - 1, 0)
 
 
 def read_children(events: Iterable[Mapping[str, Any]]) -> list[tuple[int, Content]]:
@@ -304,10 +319,18 @@ def read_stored_calls(events: Iterable[Mapping[str, Any]]) -> list[PriorStoredCa
     """The stored calls the run's boxes began to run, once per key, in the order they began.
 
     A key marked twice (a box stopped before the call, and the next box ran it) is one call: the
-    first marker's input is kept, and M9 served the same call both times or the digest check refused
-    it. A marker that cannot be read is the record unreadable, never a call skipped."""
+    first marker's arguments are kept, and M9 served the same call both times or the digest check
+    refused it. It belongs to the last marker's run input, the one that settled it. A marker that
+    cannot be read is the record unreadable, never a call skipped."""
     found: dict[str, PriorStoredCall] = {}
-    for body in _markers(events):
+    current = 0
+    marked: list[tuple[int, Mapping[str, Any]]] = []
+    for event in events:
+        if event.get("type") == INPUT_ACCEPTED:
+            current = max(current, _seq_of(event) or 0)
+        else:
+            marked.extend((current, body) for body in _markers([event]))
+    for asked_in, body in marked:
         if body["kind"] != STORED_CALL_MARKER:
             continue
         try:
@@ -318,15 +341,23 @@ def read_stored_calls(events: Iterable[Mapping[str, Any]]) -> list[PriorStoredCa
                 raise TypeError("stored call")
             if type(schema_version) is not int:
                 raise TypeError("schema_version")
-            call = PriorStoredCall(key, str(body["tool_id"]), schema_version, dict(given))
+            call = PriorStoredCall(
+                key,
+                str(body["tool_id"]),
+                schema_version,
+                dict(given),
+                cut=body.get("cut") is True,
+                asked_in=asked_in,
+            )
         except (KeyError, TypeError):
             raise ApiError(RECORD_UNREADABLE, status=409) from None
-        found.setdefault(key, call)
+        first = found.get(key)
+        found[key] = call if first is None else replace(first, asked_in=asked_in)
     return list(found.values())
 
 
 def stored_call_marker(
-    key: str, tool_id: str, schema_version: int, given: Mapping[str, Any]
+    key: str, tool_id: str, schema_version: int, given: Mapping[str, Any], cut: bool = False
 ) -> Marker:
     return {
         "kind": STORED_CALL_MARKER,
@@ -334,6 +365,7 @@ def stored_call_marker(
         "tool_id": tool_id,
         "schema_version": schema_version,
         "input": dict(given),
+        **({"cut": True} if cut else {}),
     }
 
 
@@ -466,8 +498,9 @@ def read_markers(
 
 
 def read_write_inputs(events: Iterable[Mapping[str, Any]]) -> dict[int, int]:
-    """Each marked write's input: the newest ``run.input.accepted`` ``seq`` before its marker. Tells
-    one request proposed twice from the same request made again later."""
+    """Each marked write's input: the newest ``run.input.accepted`` ``seq`` before its last marker.
+    Tells one request proposed twice from the same request made again later. The last, because a
+    write left unsettled is marked again by the later input that proposes it again."""
     current = 0
     found: dict[int, int] = {}
     for event in events:
@@ -479,7 +512,7 @@ def read_write_inputs(events: Iterable[Mapping[str, Any]]) -> dict[int, int]:
             continue
         for body in _markers([event]):
             if body["kind"] == WRITE_MARKER and isinstance(body.get("item"), int):
-                found.setdefault(body["item"], current)
+                found[body["item"]] = current
     return found
 
 
@@ -521,4 +554,5 @@ async def recover_run(spec: EngineRunSpec, client: BoxClient | None = None) -> R
         stored_calls=tuple(stored_calls),
         current_input=current,
         input_steps=input_steps,
+        answers=read_answers(events),
     )
