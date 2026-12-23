@@ -167,8 +167,9 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # validation handler, which this engine's own reason line cannot distinguish. The measurement
 # behind it is on oaf-engines#49 and glue#76, not here: a pin comment cannot carry a field report
 # a reader of this file is able to check.
-# Now oaf-box main at 0dd0ecf: the web tools ask the person before opening a new site (oaf-box#31).
-# Before it, ce43c8d (v0.9.2): web.fetch returns a page's links (oaf-box#29, oaf/builtin 0.1.8).
+# Now oaf-box main at 696fced: it allows pypdf 7, and this lock takes 7.4.2, past the security advisory on every version before 7.2.0
+# (oaf-box#33). Before it, 0dd0ecf: the web tools ask the person before opening a new site
+# (oaf-box#31). Before it, ce43c8d (v0.9.2): web.fetch returns a page's links (oaf-box#29, oaf/builtin 0.1.8).
 # Before it, f916c92: a step's items are stored by reference when the report would pass
 # the relay's 1 MiB cap (oaf-box#26), and oaf/assistant 0.21.3, recipes.find takes a long request
 # (oaf-box#27). oaf/builtin 0.1.7 unchanged. Before it,
@@ -229,7 +230,7 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # an "unknown outcome, check before retrying" result instead of ending the box, and every exit 70
 # writes its code and reason to the run log first. It pinned kernel 734d221, and the override below
 # put a84cbd4 (oaf-kernel#310, additive on 16c1ddf) in its place.
-oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "0dd0ecf638415f06b9e2793b1b9808d57bc0834f" }
+oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "696fced6e9aea78553ac909f7e75ed5b7236f49a" }
 
 [tool.uv]
 # oaf-box pins oaf-kernel without this package's extras. Two git URLs for one package cannot both
