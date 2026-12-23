@@ -1326,6 +1326,18 @@ class MinimalEngine:
             unread = _nothing_read(self.web_reads)
             if unread is not None:
                 return await self._fail(sink, "engine.gave_up", unread)
+            if _can_read_web(state.offered) and not _used_a_tool(state.history):
+                given = _given(dict(spec.task_input))
+                never = _never_read(given)
+                if never is not None and spec.memory_binding.kind == "none":
+                    return await self._fail(sink, "engine.gave_up", never)
+                if any(_AN_ADDRESS.search(text) for text in given):
+                    # Said on the run, failing nothing: other words came with the address and may
+                    # be all the task needs (rows to sort, each with its link), or this is a turn
+                    # of a chat, where asking what to do with a link is a fair answer.
+                    await self._send_optional(
+                        sink, "run.progress.reported", {"message": _ADDRESS_NOT_READ}
+                    )
 
         response = state.response
         assert response is not None
@@ -3549,6 +3561,64 @@ def _unread(result: ToolResult) -> str | None:
     status = (result.output or {}).get("status")
     if isinstance(status, int) and status >= 400:
         return f"HTTP {status}"
+    return None
+
+
+#: One web address and nothing else.
+_ONLY_ADDRESS = re.compile(r"https?://\S+", re.IGNORECASE)
+_AN_ADDRESS = re.compile(r"https?://\w", re.IGNORECASE)
+_NOTHING_GIVEN = (
+    "the agent answered without using any tool, and the run gave it no input, so its answer comes "
+    "from nothing it read. Tell the agent in its instructions which page or feed to read and with "
+    "which tool, then run it again"
+)
+_ONLY_ADDRESSES_GIVEN = (
+    "the agent was given only a web address and answered without using any tool, so the page was "
+    "never read and its answer is not that page's content. Tell the agent in its instructions to "
+    "read the address it is given, then run it again"
+)
+_ADDRESS_NOT_READ = (
+    "the task names a web address and the agent answered without using any tool, so that page was "
+    "not read: check the answer against it"
+)
+
+
+def _can_read_web(offered: Mapping[str, OfferedTool]) -> bool:
+    """Whether the agent has a web read. Without one it could not have read anything: that is the
+    agent's setup, which the assistant's workflow check names, not this run's."""
+    return any(tool.pin.tool_id in WEB_READS for tool in offered.values())
+
+
+def _used_a_tool(history: Sequence[Message]) -> bool:
+    """Whether any tool or child agent answered in ``history``: this run's calls, those an earlier
+    box of it made, and a remembered conversation's, which may hold what the answer needed. The
+    structured answer's own forced call is made after this is asked, so it never counts."""
+    return any(isinstance(part, ToolResultPart) for m in history for part in m.parts)
+
+
+def _given(value: Any) -> list[str]:
+    """Every non-blank text in a run's input, at any depth. Numbers and booleans say how to do the
+    task, never what it is about."""
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, Mapping):
+        return [text for item in value.values() for text in _given(item)]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in _given(item)]
+    return []
+
+
+def _never_read(texts: Sequence[str]) -> str | None:
+    """Why an answer made with no tool call came from nothing (OpenAgenticFramework#69), or
+    ``None`` when the input held something to answer from.
+
+    Measured: an agent with a page reader answered rows of made-up data and the run succeeded.
+    Only the two inputs that leave no doubt are judged: nothing at all, and nothing but web
+    addresses. An address among other words is only said on the run (``_ADDRESS_NOT_READ``)."""
+    if not texts:
+        return _NOTHING_GIVEN
+    if all(_ONLY_ADDRESS.fullmatch(text) for text in texts):
+        return _ONLY_ADDRESSES_GIVEN
     return None
 
 
