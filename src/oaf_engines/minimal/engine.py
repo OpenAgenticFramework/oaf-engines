@@ -394,6 +394,11 @@ ASKING_TOOLS = frozenset(
     if tool.count(".") == 1 and operation == "createPendingAction"
 )
 
+#: The assistant tools that make a new thing. Two approved identical calls make it twice, so a
+#: leftover one is answered with the earlier call's result instead of run
+#: (``_finish_unanswered_calls``).
+CREATE_TOOLS = frozenset({"agents.create", "workflows.create"})
+
 #: How many pages of a run's operations to read before refusing. A run with more items than this
 #: is not one this engine can resume correctly, and saying so beats a silent partial answer.
 _LEDGER_PAGE_LIMIT = 64
@@ -924,6 +929,9 @@ class MinimalEngine:
         #: than composed from the run, step and item: the key's string form is M9's, and a test
         #: written with the same formula could not catch a disagreement with it.
         self._unsettled_keys: dict[tuple[str, int, str], str] = {}
+        #: The key of a write M09 holds as succeeded, by content: a leftover identical create is
+        #: answered from it.
+        self._succeeded_keys: dict[tuple[str, int, str], str] = {}
         #: After a resume: settled writes of earlier boxes, by content -> their items, in order.
         self._replay: dict[tuple[str, int, str], list[int]] = {}
         #: Items whose write marker is already in the run's record.
@@ -1181,7 +1189,7 @@ class MinimalEngine:
                     current_input = queued.seq
                     state.budget.restart()
                     if self._turn_guard is not None:
-                        self._turn_guard.restart()
+                        self._turn_guard.restart(queued.payload.get("approved_action_id"))
                 said = build_user_turn(dict(queued.payload))
                 parts = [
                     *(pending.parts if pending is not None else ()),
@@ -1697,6 +1705,7 @@ class MinimalEngine:
         self._unsettled_keys = {
             w.content: w.key for w in record.writes if w.state in UNSETTLED_STATES
         }
+        self._succeeded_keys = {w.content: w.key for w in record.writes if w.state == "succeeded"}
         self._replay = {}
         for w in record.writes:
             if w.state not in UNSETTLED_STATES:
@@ -1821,6 +1830,8 @@ class MinimalEngine:
                 # form is M9's, so composing it here would be an assumption a test written the
                 # same way could not catch.
                 self._unsettled_keys.setdefault(content, row_key)
+            if state == "succeeded" and isinstance(row_key, str) and row_key:
+                self._succeeded_keys.setdefault(content, row_key)
             if state in UNSETTLED_STATES:
                 # One index per content, as the marker-built map already holds. A second unsettled
                 # row for the same content is a duplicate intent M09 holds and will reconcile.
@@ -2271,6 +2282,29 @@ class MinimalEngine:
                 for message in state.history
                 for part in message.parts
             ):
+                continue
+            if tool_id in CREATE_TOOLS and content in self._succeeded_keys:
+                # **Already made** (oaf-engines#26). The model asked for the same create twice and
+                # a person approved both; running the leftover one makes a duplicate nobody asked
+                # for. The model is shown what the first call made. The row stays unsettled, so a
+                # copy the model does ask for goes under the approval already given.
+                made = await self._ledger.get_operation(self._succeeded_keys[content])
+                if isinstance(made, Mapping) and made.get("state") == "succeeded":
+                    first = stored_result(
+                        made.get("result"), None, from_outside(offered.descriptor)
+                    )
+                    recorded.append(Message(role="assistant", parts=[call]))
+                    recorded.append(Message(role="tool", parts=[self._result_part(call, first)]))
+                await self._send_optional(
+                    sink,
+                    "run.progress.reported",
+                    {
+                        "message": (
+                            f"a second approved {tool_id} call is the same as one already made, "
+                            "so it was not run"
+                        )
+                    },
+                )
                 continue
             await self._send_optional(
                 sink,

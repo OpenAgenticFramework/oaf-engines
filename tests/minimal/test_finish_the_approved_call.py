@@ -609,3 +609,94 @@ def test_an_unreadable_stored_call_marker_is_refused_not_skipped(body: dict[str,
     with pytest.raises(ApiError) as caught:
         read_stored_calls([_marker_event(kind=STORED_CALL_MARKER, **body)])
     assert caught.value.code == RECORD_UNREADABLE
+
+
+# --- the same create, approved twice (oaf-engines#26) --------------------------------------------
+
+CREATE = "agents.create"
+NEW_AGENT = {"name": "Support assistant"}
+MADE = {"agent": {"id": "agt_1"}, "changed": True}
+
+
+async def _second_create(
+    first: dict[str, Any] | None, given: dict[str, Any] = NEW_AGENT, by_marker: bool = True
+) -> Any:
+    """Row 3 is a create M9 holds as ``first``; row 4 is an approved one not yet run."""
+    descriptor = next(iter(_offered().values())).descriptor.model_copy(
+        update={"tool_id": CREATE, "name": CREATE, "effect": "write_act"}
+    )
+    pin = next(iter(_offered().values())).pin.model_copy(update={"tool_id": CREATE})
+    tool = OfferedTool(pin=pin, descriptor=descriptor)
+    version = pin.schema_version
+    tool_ref = {"tool_id": CREATE, "schema_version": version}
+    old, new = args_digest(NEW_AGENT), args_digest(given)
+    left = {**_row(4, new), "tool": tool_ref}
+    call = {"schema_version": version, "input": given}
+    served = {_key(4): {**left, "proposed_call": call}}
+    rows = [left]
+    writes = [PriorWrite(4, _key(4), (CREATE, version, new), "intended")]
+    if first is not None:
+        done = {**_row(3, old), "tool": tool_ref, **first}
+        served[_key(3)] = done
+        rows.append(done)
+        writes.append(PriorWrite(3, _key(3), (CREATE, version, old), done["state"]))
+    engine = Engine().engine
+    ledger = ServingLedger(served)
+    engine._ledger = ledger
+    if by_marker:
+        engine._adopt_record(SPEC, RunRecord(writes=tuple(writes)))
+    else:
+        ledger.held_rows = rows
+        engine._read_ledger_items = True
+        await engine._adopt_ledger_items(SPEC)
+    state = _state([], Engine().runner)
+    state.offered = {tool.name: tool}
+    sink = RecordingSink(SPEC)
+    finished = await engine._finish_unanswered_calls(SPEC, sink, state, [])
+    return engine, finished, ledger, sink
+
+
+@pytest.mark.parametrize("by_marker", [True, False])
+async def test_a_second_approved_identical_create_is_not_run(by_marker: bool) -> None:
+    """The model proposed the same create twice and both were approved; the next box ran the
+    leftover one and made a duplicate agent. It is answered with what the first one made."""
+    _, finished, ledger, sink = await _second_create(
+        {"state": "succeeded", "result": MADE}, by_marker=by_marker
+    )
+    assert ledger.intents == [], "the duplicate was created"
+    assert [m.role for m in finished] == ["assistant", "tool"]
+    assert "agt_1" in finished[1].parts[0].content
+    said = [e.payload.get("message", "") for e in sink.events]
+    assert any("already made" in m for m in said), said
+
+
+async def test_a_copy_the_model_asks_for_uses_the_approval_already_given() -> None:
+    engine, _, _, _ = await _second_create({"state": "succeeded", "result": MADE})
+    content = next(iter(engine._unsettled))
+    assert await engine._item_for(SPEC, content) == (4, False)
+
+
+@pytest.mark.parametrize(
+    ("first", "given"),
+    [
+        (None, NEW_AGENT),
+        ({"state": "failed", "error": {"code": "platform.internal", "message": "x"}}, NEW_AGENT),
+        ({"state": "succeeded", "result": MADE}, {"name": "Another assistant"}),
+    ],
+)
+async def test_an_approved_create_nothing_made_yet_is_still_run(
+    first: dict[str, Any] | None, given: dict[str, Any]
+) -> None:
+    _, _, ledger, _ = await _second_create(first, given)
+    assert [i.item_index for i in ledger.intents] == [4]
+
+
+async def test_two_identical_approved_writes_that_are_not_creates_both_run() -> None:
+    """The control: a person approved two identical comments, and both are posted as before."""
+    digest = _digest_of(ARGS)
+    call = {"schema_version": 1, "input": ARGS}
+    _, ledger, _, _ = await _finish(
+        [_row(3, digest, state="succeeded"), _row(4, digest)],
+        {_key(4): {**_row(4, digest), "proposed_call": call}},
+    )
+    assert [i.item_index for i in ledger.intents] == [4]

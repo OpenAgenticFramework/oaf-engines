@@ -31,7 +31,7 @@ from oaf_kernel.providers.types import ChatResponse
 
 from oaf_engines.minimal import MinimalEngine
 from oaf_engines.minimal.tools import ASSISTANT_PACKAGE, wire_name
-from oaf_engines.minimal.turn_guard import BUDGET_CODE, NOTE_FIELD, TurnGuard
+from oaf_engines.minimal.turn_guard import APPROVAL_FIRST_CODE, BUDGET_CODE, NOTE_FIELD, TurnGuard
 from tests.fixtures import frozen_agent, run_spec
 from tests.minimal.conftest import ProviderFactory, RecordingSink, answer
 from tests.minimal.services import Services
@@ -332,6 +332,60 @@ def test_an_agent_tool_added_and_removed_in_one_turn_is_noted() -> None:
     assert later.output is not None and NOTE_FIELD not in later.output
 
 
+# ------------------------------------------------------------------ an approval is used first
+
+CARD = "pact_01JD000000000000000000000A"
+PUBLISH = "workflows.request_publish"
+
+
+@pytest.mark.parametrize(
+    "tool_id", ["workflows.set_mapping", "agents.update_draft", PUBLISH, "agents.request_test_run"]
+)
+def test_an_edit_or_a_new_card_waits_until_the_approval_is_used(tool_id: str) -> None:
+    """OpenAgenticFramework#29: the edit between the approval and its use is what made the
+    approved card match nothing and a new one appear."""
+    guard = TurnGuard()
+    guard.restart(CARD)
+    refused = guard.admit(tool_id, {"workflow_id": WF})
+    assert refused is not None and refused.error is not None
+    assert refused.error.code == APPROVAL_FIRST_CODE
+    assert CARD in refused.error.message
+    assert guard.admit("runs.get", {"run_id": "run_1"}) is None
+    assert guard.admit("workflows.lock", {"workflow_id": WF}) is None
+    assert guard.admit(PUBLISH, {"workflow_id": WF, "action_id": CARD}) is None
+    assert guard.admit(tool_id, {"workflow_id": WF}) is None
+
+
+def test_another_action_id_does_not_use_the_approval() -> None:
+    guard = TurnGuard()
+    guard.restart(CARD)
+    assert guard.admit(PUBLISH, {"workflow_id": WF, "action_id": "pact_other"}) is None
+    assert guard.admit("workflows.add_node", {"workflow_id": WF}) is not None
+
+
+def test_a_refused_edit_spends_no_budget() -> None:
+    guard = TurnGuard(test_budget=1)
+    guard.restart(CARD)
+    assert guard.admit(TEST, {"workflow_id": WF}) is not None
+    assert guard.admit(PUBLISH, {"workflow_id": WF, "action_id": CARD}) is None
+    assert guard.admit(TEST, {"workflow_id": WF}) is None
+
+
+def test_the_persons_next_message_opens_edits_again() -> None:
+    guard = TurnGuard()
+    guard.restart(CARD)
+    guard.restart()
+    assert guard.admit("workflows.add_node", {"workflow_id": WF}) is None
+
+
+def test_an_approval_already_used_in_its_own_turn_is_not_owed_again() -> None:
+    """A card approved the moment it was asked for is used at once; its input comes after."""
+    guard = TurnGuard()
+    guard.admit(PUBLISH, {"workflow_id": WF, "action_id": CARD})
+    guard.restart(CARD)
+    assert guard.admit("workflows.add_node", {"workflow_id": WF}) is None
+
+
 # ------------------------------------------------------------------ in the engine
 
 VERSION = "1.0.0"
@@ -523,3 +577,59 @@ def test_re_reading_an_older_passing_run_keeps_the_failure_streak() -> None:
         "runs.get", {}, _failed_run("run_3", "step.timeout", started="2026-11-28T10:03:00Z")
     )
     assert second.output is not None and "2 test runs in a row" in second.output[NOTE_FIELD]
+
+
+class EditsFirst:
+    """Given an approval, edits the draft before using it, as the measured models did; told no, it
+    uses the approval and then edits."""
+
+    def __init__(self) -> None:
+        self.script = [
+            (ADD, {"workflow_id": WF, "node_id": "n1", "kind": "x"}),
+            (TEST, {"workflow_id": WF, "action_id": CARD}),
+            (ADD, {"workflow_id": WF, "node_id": "n1", "kind": "x"}),
+        ]
+        self.shown: list[str] = []
+
+    async def chat(self, req: Any) -> ChatResponse:
+        last: Message = list(req.messages)[-1]
+        self.shown += [p.content for p in last.parts if isinstance(p, ToolResultPart)]
+        if not self.script:
+            return answer("done")
+        name, arguments = self.script.pop(0)
+        return ChatResponse(
+            answered_model="fixture-engine-chat",
+            message=Message(
+                role="assistant",
+                parts=[
+                    ToolCallPart(
+                        id=f"call_{len(self.script)}", name=wire_name(name), arguments=arguments
+                    )
+                ],
+            ),
+            stop_reason="tool_call",
+            input_tokens=9,
+            output_tokens=3,
+        )
+
+
+async def test_an_edit_before_the_approved_call_never_reaches_the_platform() -> None:
+    model, executor, ledger = EditsFirst(), Executor(), Ledger()
+    built = MinimalEngine(
+        descriptor=MinimalEngine.default_descriptor(),
+        provider_factory=ProviderFactory(providers=[model]),  # type: ignore[list-item]
+        protocol_for=lambda spec: "openai_chat",
+        tool_runner_factory=lambda spec: executor,
+        tool_descriptors=(),
+        ledger_factory=lambda spec: ledger,
+        assistant_runner_factory=lambda spec, emit: (executor, DESCRIPTORS),
+    )
+    built._build_services = lambda spec: Services()  # type: ignore[method-assign]
+    spec = _spec()
+    inputs = FakeInputSource(spec.fencing, [{"approved_action_id": CARD}])
+
+    await built.start(spec, RecordingSink(spec), inputs)
+
+    assert [c.tool_id for c in executor.calls] == [TEST, ADD]
+    assert len(ledger.begun) == 2
+    assert APPROVAL_FIRST_CODE in model.shown[0]
