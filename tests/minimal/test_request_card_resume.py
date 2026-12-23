@@ -418,3 +418,36 @@ async def test_a_remembered_request_is_not_shown_again() -> None:
         if isinstance(p, ToolCallPart) and p.name == wire_name(PUBLISH)
     ]
     assert shown == ["call_9"], shown
+
+
+class EditsBeforeTheApproval(Model):
+    """Shown its answered card while finishing input 1, asks for a new one before input 2 comes."""
+
+    async def chat(self, req: Any) -> ChatResponse:
+        said = " ".join(p.text for p in list(req.messages)[-1].parts if isinstance(p, TextPart))
+        if not self.requests and ASK in said:
+            self.requests.append(req)
+            return _calls(PUBLISH, {"agent_id": AGENT, "reason": "again"}, 1)
+        return await super().chat(req)
+
+
+async def test_a_resumed_box_asks_for_no_new_card_before_it_reads_the_approval() -> None:
+    """OpenAgenticFramework#29: the resumed box finishes input 1 first, and a new card or an edit
+    there made the approval waiting in input 2 match nothing."""
+    m9 = M9()
+    services = Services()
+    await _first_box(m9, services)
+    spec = _spec(fencing=3)
+    sink = RecordingSink(spec)
+    executor = Executor(m9)
+    built = _engine(EditsBeforeTheApproval(box=2), executor, m9)
+    built._build_services = lambda spec: services
+
+    async def recorded(spec: EngineRunSpec) -> Any:
+        return await recover_run(spec, m9)  # type: ignore[arg-type]
+
+    built._recover = recorded
+    inputs = FakeInputSource(spec.fencing, [INPUT_1, INPUT_2])
+    await asyncio.wait_for(built.resume(spec, SNAPSHOT, sink, inputs), timeout=10)
+    assert m9.cards == [CARD], f"a new card before the approval was read: {m9.cards}"
+    assert m9.published == [CARD]

@@ -19,6 +19,7 @@ from oaf_engines.harness.record import (
     marker_payload,
     read_effects,
     read_markers,
+    read_write_inputs,
     recover_run,
     step_marker,
     stored_call_marker,
@@ -179,3 +180,17 @@ async def test_a_record_that_cannot_be_read_raises_rather_than_answering_nothing
     with pytest.raises(ApiError) as raised:
         await recover_run(run_spec(fencing=3), client=ledger._client)
     assert raised.value.code == LEDGER_UNREACHABLE
+
+
+def test_each_write_names_the_input_it_was_proposed_in() -> None:
+    """A re-accepted input is the same one, so a create proposed on either side of a resume counts
+    as one turn; the next input's is another."""
+
+    def accepted(seq: int) -> dict[str, object]:
+        return {"type": "run.input.accepted", "payload": {"seq": seq}}
+
+    def wrote(item: int) -> dict[str, object]:
+        return _mark(write_marker(item, f"k{item}", CONTENT), item)
+
+    events = [wrote(0), accepted(1), wrote(1), accepted(1), wrote(2), accepted(2), wrote(3)]
+    assert read_write_inputs(events) == {0: 0, 1: 1, 2: 1, 3: 2}

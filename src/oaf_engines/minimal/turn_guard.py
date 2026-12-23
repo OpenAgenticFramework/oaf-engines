@@ -45,7 +45,8 @@ the unit ``max_steps`` already counts per (M07 rule 2).
    another card is answered ``pending_action.changed_since_approval`` and not made until the model
    has called a request tool with that ``action_id``. Whatever that call answers, edits are open
    again, so an approval the platform refuses never blocks the fix it needs; so does the person's
-   next message.
+   next message. A box resumed after a card was answered holds to this from the start, before it
+   reaches the input that carries the approval.
 
 **What it does not survive.** The counts live in this box. A box resumed in the middle of a turn
 (after a gated call's approval, which is not an input) starts them again; a resumed turn is already
@@ -87,8 +88,8 @@ _TESTS_SPENT = (
     "still wrong and what you would change next, and ask whether to go on with it"
 )
 _APPROVAL_FIRST = (
-    "this call was not made: the person approved {action} and it has not been used yet. A change "
-    "now would make that approval useless and they would have to approve again. First call the "
+    "this call was not made: the person has answered {action}. If they approved it, a change now "
+    "would make that approval useless and they would have to approve again. First call the "
     "request tool that asked for it, with action_id {action}; after that you can go on"
 )
 _SAME_ERROR = (
@@ -158,9 +159,8 @@ class TurnGuard:
     def restart(self, approved: object = None) -> None:
         """A new input: a new turn. The test-run failures are kept (rule 2 spans turns).
         ``approved`` is the action the input says a person approved, if it is one."""
-        self._approved = (
-            approved if isinstance(approved, str) and approved not in self._used else None
-        )
+        self._approved = None
+        self.answered(approved)
         self._edits = 0
         self._tests = 0
         self._fixing = False
@@ -168,6 +168,11 @@ class TurnGuard:
         self._errors.clear()
         self._added.clear()
         self._churned.clear()
+
+    def answered(self, action: object) -> None:
+        """A person answered the card ``action``: its request tool is called before any edit."""
+        if isinstance(action, str) and action not in self._used:
+            self._approved = action
 
     def admit(self, tool_id: str, args: Mapping[str, Any]) -> ToolResult | None:
         """``None`` to make the call (and count it), else the error the model is answered with."""

@@ -145,6 +145,8 @@ class PriorWrite:
     key: str
     content: Content
     state: str
+    #: The input whose turn proposed it (``read_write_inputs``); ``0`` before any was accepted.
+    input: int = 0
 
 
 @dataclass(frozen=True)
@@ -463,6 +465,24 @@ def read_markers(
     return steps, [writes[item] for item in sorted(writes)]
 
 
+def read_write_inputs(events: Iterable[Mapping[str, Any]]) -> dict[int, int]:
+    """Each marked write's input: the newest ``run.input.accepted`` ``seq`` before its marker. Tells
+    one request proposed twice from the same request made again later."""
+    current = 0
+    found: dict[int, int] = {}
+    for event in events:
+        if event.get("type") == INPUT_ACCEPTED:
+            payload = event.get("payload")
+            seq = payload.get("seq") if isinstance(payload, Mapping) else None
+            if isinstance(seq, int):
+                current = max(current, seq)
+            continue
+        for body in _markers([event]):
+            if body["kind"] == WRITE_MARKER and isinstance(body.get("item"), int):
+                found.setdefault(body["item"], current)
+    return found
+
+
 async def recover_run(spec: EngineRunSpec, client: BoxClient | None = None) -> RunRecord:
     """The default record reader: the run's stream for the markers, M09's ledger for each marked
     write's state. A write whose entry M09 does not hold (``run_operation.not_found``) never got
@@ -475,6 +495,7 @@ async def recover_run(spec: EngineRunSpec, client: BoxClient | None = None) -> R
         children = read_children(events)
         stored_calls = read_stored_calls(events)
         current, input_steps = read_input_steps(events)
+        proposed_in = read_write_inputs(events)
         writes: list[PriorWrite] = []
         for item, key, content in marked:
             try:
@@ -486,7 +507,7 @@ async def recover_run(spec: EngineRunSpec, client: BoxClient | None = None) -> R
             state = entry.get("state")
             if not isinstance(state, str):
                 raise ApiError(RECORD_UNREADABLE, status=409)
-            writes.append(PriorWrite(item, key, content, state))
+            writes.append(PriorWrite(item, key, content, state, proposed_in.get(item, 0)))
     except BoxStop as stop:
         raise _as_api_error(stop) from None
     except Unreachable:

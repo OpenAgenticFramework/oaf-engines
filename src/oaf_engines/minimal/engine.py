@@ -153,6 +153,7 @@ from oaf_engines.harness.record import (
     Content,
     Marker,
     PriorStoredCall,
+    PriorWrite,
     RunRecord,
     child_marker,
     marker_payload,
@@ -929,9 +930,9 @@ class MinimalEngine:
         #: than composed from the run, step and item: the key's string form is M9's, and a test
         #: written with the same formula could not catch a disagreement with it.
         self._unsettled_keys: dict[tuple[str, int, str], str] = {}
-        #: The key of a write M09 holds as succeeded, by content: a leftover identical create is
-        #: answered from it.
-        self._succeeded_keys: dict[tuple[str, int, str], str] = {}
+        #: A create an earlier box left unrun -> the same create, proposed in the same turn, that
+        #: M09 holds as succeeded (oaf-engines#26).
+        self._already_made: dict[tuple[str, int, str], PriorWrite] = {}
         #: After a resume: settled writes of earlier boxes, by content -> their items, in order.
         self._replay: dict[tuple[str, int, str], list[int]] = {}
         #: Items whose write marker is already in the run's record.
@@ -1705,7 +1706,15 @@ class MinimalEngine:
         self._unsettled_keys = {
             w.content: w.key for w in record.writes if w.state in UNSETTLED_STATES
         }
-        self._succeeded_keys = {w.content: w.key for w in record.writes if w.state == "succeeded"}
+        left = {w.content: w for w in record.writes if w.state in UNSETTLED_STATES}
+        self._already_made = {
+            w.content: w
+            for w in record.writes
+            if w.state == "succeeded"
+            and w.content[0] in CREATE_TOOLS
+            and w.content in left
+            and w.input == left[w.content].input
+        }
         self._replay = {}
         for w in record.writes:
             if w.state not in UNSETTLED_STATES:
@@ -1830,8 +1839,6 @@ class MinimalEngine:
                 # form is M9's, so composing it here would be an assumption a test written the
                 # same way could not catch.
                 self._unsettled_keys.setdefault(content, row_key)
-            if state == "succeeded" and isinstance(row_key, str) and row_key:
-                self._succeeded_keys.setdefault(content, row_key)
             if state in UNSETTLED_STATES:
                 # One index per content, as the marker-built map already holds. A second unsettled
                 # row for the same content is a duplicate intent M09 holds and will reconcile.
@@ -2277,34 +2284,38 @@ class MinimalEngine:
                 continue
             call = ToolCallPart(id=stored_call_id(key), name=offered.name, arguments=dict(given))
             answered_as = {call.id, legacy_stored_call_id(key)}
-            if any(
+            answered = any(
                 isinstance(part, ToolResultPart) and part.tool_call_id in answered_as
                 for message in state.history
                 for part in message.parts
-            ):
-                continue
-            if tool_id in CREATE_TOOLS and content in self._succeeded_keys:
-                # **Already made** (oaf-engines#26). The model asked for the same create twice and
-                # a person approved both; running the leftover one makes a duplicate nobody asked
-                # for. The model is shown what the first call made. The row stays unsettled, so a
-                # copy the model does ask for goes under the approval already given.
-                made = await self._ledger.get_operation(self._succeeded_keys[content])
+            )
+            first = self._already_made.get(content)
+            if first is not None:
+                # **Already made** (oaf-engines#26). The model asked for the same create twice in
+                # one turn and a person approved both; running the leftover one makes a duplicate
+                # nobody asked for. The model is shown what the first call made, and the row is let
+                # go: the same call made again is the first one replayed, never this approval.
+                self._unsettled.pop(content, None)
+                self._replay[content] = [first.item]
+                made = None if answered else await self._ledger.get_operation(first.key)
                 if isinstance(made, Mapping) and made.get("state") == "succeeded":
-                    first = stored_result(
+                    result = stored_result(
                         made.get("result"), None, from_outside(offered.descriptor)
                     )
                     recorded.append(Message(role="assistant", parts=[call]))
-                    recorded.append(Message(role="tool", parts=[self._result_part(call, first)]))
-                await self._send_optional(
-                    sink,
-                    "run.progress.reported",
-                    {
-                        "message": (
-                            f"a second approved {tool_id} call is the same as one already made, "
-                            "so it was not run"
-                        )
-                    },
-                )
+                    recorded.append(Message(role="tool", parts=[self._result_part(call, result)]))
+                    await self._send_optional(
+                        sink,
+                        "run.progress.reported",
+                        {
+                            "message": (
+                                f"a second approved {tool_id} call is the same as one already "
+                                "made, so it was not run"
+                            )
+                        },
+                    )
+                continue
+            if answered:
                 continue
             await self._send_optional(
                 sink,
@@ -2412,6 +2423,10 @@ class MinimalEngine:
             )
             recorded.append(Message(role="assistant", parts=[call]))
             recorded.append(Message(role="tool", parts=[self._result_part(call, result)]))
+            if self._turn_guard is not None and prior.tool_id in ASKING_TOOLS:
+                # The run waited on this card and is running again, so it was answered; the answer
+                # is a later input, and an edit before then would undo it (OpenAgenticFramework#29).
+                self._turn_guard.answered((result.output or {}).get("action_id"))
             if result.untrusted and not self._marked_untrusted:
                 self._marked_untrusted = True
                 await self._send(

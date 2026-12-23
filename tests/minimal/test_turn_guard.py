@@ -363,7 +363,7 @@ def test_another_action_id_does_not_use_the_approval() -> None:
     assert guard.admit("workflows.add_node", {"workflow_id": WF}) is not None
 
 
-def test_a_refused_edit_spends_no_budget() -> None:
+def test_a_refused_call_spends_no_budget() -> None:
     guard = TurnGuard(test_budget=1)
     guard.restart(CARD)
     assert guard.admit(TEST, {"workflow_id": WF}) is not None
