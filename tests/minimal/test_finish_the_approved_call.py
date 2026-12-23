@@ -609,3 +609,99 @@ def test_an_unreadable_stored_call_marker_is_refused_not_skipped(body: dict[str,
     with pytest.raises(ApiError) as caught:
         read_stored_calls([_marker_event(kind=STORED_CALL_MARKER, **body)])
     assert caught.value.code == RECORD_UNREADABLE
+
+
+# --- the same create, approved twice (oaf-engines#26) --------------------------------------------
+
+CREATE = "agents.create"
+NEW_AGENT = {"name": "Support assistant"}
+MADE = {"agent": {"id": "agt_1"}, "changed": True}
+
+
+async def _second_create(
+    first: dict[str, Any] | None,
+    given: dict[str, Any] = NEW_AGENT,
+    asked_in: int = 1,
+    history: list[Message] | None = None,
+) -> Any:
+    """Row 3 is a create M9 holds as ``first``, proposed in input 1; row 4 is an approved one an
+    earlier box never ran, proposed in input ``asked_in``."""
+    descriptor = next(iter(_offered().values())).descriptor.model_copy(
+        update={"tool_id": CREATE, "name": CREATE, "effect": "write_act"}
+    )
+    pin = next(iter(_offered().values())).pin.model_copy(update={"tool_id": CREATE})
+    tool = OfferedTool(pin=pin, descriptor=descriptor)
+    version = pin.schema_version
+    old, new = args_digest(NEW_AGENT), args_digest(given)
+    call = {"schema_version": version, "input": given}
+    served = {_key(4): {**_row(4, new), "proposed_call": call}}
+    writes = [PriorWrite(4, _key(4), (CREATE, version, new), "intended", asked_in)]
+    if first is not None:
+        served[_key(3)] = {**_row(3, old), **first}
+        writes.append(PriorWrite(3, _key(3), (CREATE, version, old), first["state"], 1))
+    engine = Engine().engine
+    ledger = ServingLedger(served)
+    engine._ledger = ledger
+    engine._adopt_record(SPEC, RunRecord(writes=tuple(writes)))
+    state = _state(history or [], Engine().runner)
+    state.offered = {tool.name: tool}
+    sink = RecordingSink(SPEC)
+    finished = await engine._finish_unanswered_calls(SPEC, sink, state, [])
+    return engine, finished, ledger, sink
+
+
+async def test_a_second_approved_identical_create_is_not_run() -> None:
+    """The model proposed the same create twice and both were approved; the next box ran the
+    leftover one and made a duplicate agent. It is answered with what the first one made."""
+    _, finished, ledger, sink = await _second_create({"state": "succeeded", "result": MADE})
+    assert ledger.intents == [], "the duplicate was created"
+    assert [m.role for m in finished] == ["assistant", "tool"]
+    assert "agt_1" in finished[1].parts[0].content
+    said = [e.payload.get("message", "") for e in sink.events]
+    assert any("already made" in m for m in said), said
+
+
+@pytest.mark.parametrize("shown_before", [False, True])
+async def test_the_same_create_asked_again_replays_the_first_one(shown_before: bool) -> None:
+    """Not the leftover approval, which would make the duplicate with nobody asked; also in a
+    later box, whose memory already holds the answer."""
+    history = [
+        Message(
+            role="tool", parts=[ToolResultPart(tool_call_id=stored_call_id(_key(4)), content="ok")]
+        )
+    ]
+    engine, finished, ledger, _ = await _second_create(
+        {"state": "succeeded", "result": MADE}, history=history if shown_before else None
+    )
+    assert ledger.intents == []
+    assert len(finished) == (0 if shown_before else 2)
+    content = (CREATE, 1, args_digest(NEW_AGENT))
+    assert await engine._item_for(SPEC, content) == (3, False)
+
+
+@pytest.mark.parametrize(
+    ("first", "given", "asked_in"),
+    [
+        (None, NEW_AGENT, 1),
+        ({"state": "failed", "error": {"code": "platform.internal"}}, NEW_AGENT, 1),
+        ({"state": "succeeded", "result": MADE}, {"name": "Another assistant"}, 1),
+        # A copy the person asked for in a later message, and approved.
+        ({"state": "succeeded", "result": MADE}, NEW_AGENT, 2),
+    ],
+)
+async def test_an_approved_create_that_is_not_a_repeat_is_still_run(
+    first: dict[str, Any] | None, given: dict[str, Any], asked_in: int
+) -> None:
+    _, _, ledger, _ = await _second_create(first, given, asked_in)
+    assert [i.item_index for i in ledger.intents] == [4]
+
+
+async def test_two_identical_approved_writes_that_are_not_creates_both_run() -> None:
+    """The control: a person approved two identical comments, and both are posted as before."""
+    digest = _digest_of(ARGS)
+    call = {"schema_version": 1, "input": ARGS}
+    _, ledger, _, _ = await _finish(
+        [_row(3, digest, state="succeeded"), _row(4, digest)],
+        {_key(4): {**_row(4, digest), "proposed_call": call}},
+    )
+    assert [i.item_index for i in ledger.intents] == [4]

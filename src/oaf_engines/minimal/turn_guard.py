@@ -38,6 +38,16 @@ the unit ``max_steps`` already counts per (M07 rule 2).
    answered with its settings refused (``settings_invalid``) is not counted as added: replacing a
    step the platform refused is a fix (OpenAgenticFramework#733).
 
+5. **An approval is used before the draft changes** (OpenAgenticFramework#29). An approval of a
+   publish or a test run holds only for the draft the person saw. Some models edited the draft
+   between the approval and the call that uses it, so the approval matched nothing and a new card
+   appeared; one build took five. When a turn's input is an approval, a draft edit or a request for
+   another card is answered ``pending_action.changed_since_approval`` and not made until the model
+   has called a request tool with that ``action_id``. Whatever that call answers, edits are open
+   again, so an approval the platform refuses never blocks the fix it needs; so does the person's
+   next message. A box resumed after a card was answered holds to this from the start, before it
+   reaches the input that carries the approval.
+
 **What it does not survive.** The counts live in this box. A box resumed in the middle of a turn
 (after a gated call's approval, which is not an input) starts them again; a resumed turn is already
 one a person stepped into. The prompt states the same rules, so an engine without this guard still
@@ -56,9 +66,13 @@ from oaf_kernel.contracts.m15_assistant import (
     TURN_TEST_RUN_TOOLS,
 )
 
-__all__ = ["BUDGET_CODE", "NOTE_FIELD", "TurnGuard"]
+__all__ = ["APPROVAL_FIRST_CODE", "BUDGET_CODE", "CARD_TOOLS", "NOTE_FIELD", "TurnGuard"]
 
 BUDGET_CODE = "assistant.turn_budget_reached"
+#: The code of a call that would leave an approval the person just gave matching nothing.
+APPROVAL_FIRST_CODE = "pending_action.changed_since_approval"
+#: The request tools whose card holds only for the draft it shows.
+CARD_TOOLS = TURN_TEST_RUN_TOOLS | {"agents.request_publish", "workflows.request_publish"}
 #: The key the guard adds to a successful result's output.
 NOTE_FIELD = "platform_note"
 
@@ -72,6 +86,11 @@ _TESTS_SPENT = (
     "this turn has asked for its {n} test runs, the most one message allows, so no test was asked "
     "for. Do not test again now: end this turn, tell the person what the last test showed is "
     "still wrong and what you would change next, and ask whether to go on with it"
+)
+_APPROVAL_FIRST = (
+    "this call was not made: the person has answered {action}. If they approved it, a change now "
+    "would make that approval useless and they would have to approve again. First call the "
+    "request tool that asked for it, with action_id {action}; after that you can go on"
 )
 _SAME_ERROR = (
     " This call has now failed {n} times in this turn with {code}. Stop changing things: tell the "
@@ -121,6 +140,10 @@ class TurnGuard:
         self._test_budget = test_budget
         self._edits = 0
         self._tests = 0
+        #: The approval this turn's input brought, until a call uses it (rule 5).
+        self._approved: str | None = None
+        #: The approvals this box's calls already used, which their own input may still name.
+        self._used: set[str] = set()
         #: Whether this turn is fixing: it read a failed test run and no later passing one.
         self._fixing = False
         #: ``started_at`` of the newest failed test run this turn read (``""`` when unknown).
@@ -133,8 +156,11 @@ class TurnGuard:
         #: passing run clears only the failures that started before it.
         self._failures: dict[tuple[str, str, str], dict[str, str]] = {}
 
-    def restart(self) -> None:
-        """A new input: a new turn. The test-run failures are kept (rule 2 spans turns)."""
+    def restart(self, approved: object = None) -> None:
+        """A new input: a new turn. The test-run failures are kept (rule 2 spans turns).
+        ``approved`` is the action the input says a person approved, if it is one."""
+        self._approved = None
+        self.answered(approved)
         self._edits = 0
         self._tests = 0
         self._fixing = False
@@ -143,8 +169,22 @@ class TurnGuard:
         self._added.clear()
         self._churned.clear()
 
+    def answered(self, action: object) -> None:
+        """A person answered the card ``action``: its request tool is called before any edit."""
+        if isinstance(action, str) and action not in self._used:
+            self._approved = action
+
     def admit(self, tool_id: str, args: Mapping[str, Any]) -> ToolResult | None:
         """``None`` to make the call (and count it), else the error the model is answered with."""
+        action = args.get("action_id")
+        if isinstance(action, str):
+            self._used.add(action)
+            if action == self._approved:
+                self._approved = None
+        elif self._approved is not None and (
+            tool_id in TURN_DRAFT_EDIT_TOOLS or tool_id in CARD_TOOLS
+        ):
+            return _refused(_APPROVAL_FIRST.format(action=self._approved), code=APPROVAL_FIRST_CODE)
         if tool_id in TURN_DRAFT_EDIT_TOOLS:
             if not self._fixing:
                 return None
@@ -263,8 +303,8 @@ def _refused_settings(output: Mapping[str, Any] | None, node_id: str) -> bool:
     )
 
 
-def _refused(message: str) -> ToolResult:
-    return ToolResult(error=ToolError(code=BUDGET_CODE, message=message), untrusted=False)
+def _refused(message: str, code: str = BUDGET_CODE) -> ToolResult:
+    return ToolResult(error=ToolError(code=code, message=message), untrusted=False)
 
 
 def _no_cause(reason: object) -> bool:

@@ -153,6 +153,7 @@ from oaf_engines.harness.record import (
     Content,
     Marker,
     PriorStoredCall,
+    PriorWrite,
     RunRecord,
     child_marker,
     marker_payload,
@@ -207,7 +208,7 @@ from oaf_engines.minimal.tools import (
     run_tool,
     unknown_tool_result,
 )
-from oaf_engines.minimal.turn_guard import TurnGuard
+from oaf_engines.minimal.turn_guard import CARD_TOOLS, TurnGuard
 
 __all__ = [
     "DEFAULT_MAX_STEPS",
@@ -393,6 +394,11 @@ ASKING_TOOLS = frozenset(
     for tool, operation in ASSISTANT_STEPS.items()
     if tool.count(".") == 1 and operation == "createPendingAction"
 )
+
+#: The assistant tools that make a new thing. Two approved identical calls make it twice, so a
+#: leftover one is answered with the earlier call's result instead of run
+#: (``_finish_unanswered_calls``).
+CREATE_TOOLS = frozenset({"agents.create", "workflows.create"})
 
 #: How many pages of a run's operations to read before refusing. A run with more items than this
 #: is not one this engine can resume correctly, and saying so beats a silent partial answer.
@@ -924,6 +930,9 @@ class MinimalEngine:
         #: than composed from the run, step and item: the key's string form is M9's, and a test
         #: written with the same formula could not catch a disagreement with it.
         self._unsettled_keys: dict[tuple[str, int, str], str] = {}
+        #: A create an earlier box left unrun -> the same create, proposed in the same turn, that
+        #: M09 holds as succeeded (oaf-engines#26).
+        self._already_made: dict[tuple[str, int, str], PriorWrite] = {}
         #: After a resume: settled writes of earlier boxes, by content -> their items, in order.
         self._replay: dict[tuple[str, int, str], list[int]] = {}
         #: Items whose write marker is already in the run's record.
@@ -1179,9 +1188,18 @@ class MinimalEngine:
                     # finishing keeps that input's count. The broker's count, which only M9
                     # restarts, is the limit; this is the first line (M07 rule 2).
                     current_input = queued.seq
+                    # A create asked for in a new message is a new one, never an earlier message's
+                    # replayed: "make another one like it" was answered with the first agent. An
+                    # approval asks for nothing new, so there a repeat is still the first one.
+                    if "approved_action_id" not in queued.payload:
+                        self._replay = {
+                            content: items
+                            for content, items in self._replay.items()
+                            if content[0] not in CREATE_TOOLS
+                        }
                     state.budget.restart()
                     if self._turn_guard is not None:
-                        self._turn_guard.restart()
+                        self._turn_guard.restart(queued.payload.get("approved_action_id"))
                 said = build_user_turn(dict(queued.payload))
                 parts = [
                     *(pending.parts if pending is not None else ()),
@@ -1696,6 +1714,15 @@ class MinimalEngine:
         # names without composing one.
         self._unsettled_keys = {
             w.content: w.key for w in record.writes if w.state in UNSETTLED_STATES
+        }
+        left = {w.content: w for w in record.writes if w.state in UNSETTLED_STATES}
+        self._already_made = {
+            w.content: w
+            for w in record.writes
+            if w.state == "succeeded"
+            and w.content[0] in CREATE_TOOLS
+            and w.content in left
+            and w.input == left[w.content].input
         }
         self._replay = {}
         for w in record.writes:
@@ -2266,11 +2293,38 @@ class MinimalEngine:
                 continue
             call = ToolCallPart(id=stored_call_id(key), name=offered.name, arguments=dict(given))
             answered_as = {call.id, legacy_stored_call_id(key)}
-            if any(
+            answered = any(
                 isinstance(part, ToolResultPart) and part.tool_call_id in answered_as
                 for message in state.history
                 for part in message.parts
-            ):
+            )
+            first = self._already_made.get(content)
+            if first is not None:
+                # **Already made** (oaf-engines#26). The model asked for the same create twice in
+                # one turn and a person approved both; running the leftover one makes a duplicate
+                # nobody asked for. The model is shown what the first call made, and the row is let
+                # go: the same call made again is the first one replayed, never this approval.
+                self._unsettled.pop(content, None)
+                self._replay[content] = [first.item]
+                made = None if answered else await self._ledger.get_operation(first.key)
+                if isinstance(made, Mapping) and made.get("state") == "succeeded":
+                    result = stored_result(
+                        made.get("result"), None, from_outside(offered.descriptor)
+                    )
+                    recorded.append(Message(role="assistant", parts=[call]))
+                    recorded.append(Message(role="tool", parts=[self._result_part(call, result)]))
+                    await self._send_optional(
+                        sink,
+                        "run.progress.reported",
+                        {
+                            "message": (
+                                f"a second approved {tool_id} call is the same as one already "
+                                "made, so it was not run"
+                            )
+                        },
+                    )
+                continue
+            if answered:
                 continue
             await self._send_optional(
                 sink,
@@ -2378,6 +2432,10 @@ class MinimalEngine:
             )
             recorded.append(Message(role="assistant", parts=[call]))
             recorded.append(Message(role="tool", parts=[self._result_part(call, result)]))
+            if self._turn_guard is not None and prior.tool_id in CARD_TOOLS:
+                # The run waited on this card and is running again, so it was answered; the answer
+                # is a later input, and an edit before then would undo it (OpenAgenticFramework#29).
+                self._turn_guard.answered((result.output or {}).get("action_id"))
             if result.untrusted and not self._marked_untrusted:
                 self._marked_untrusted = True
                 await self._send(
