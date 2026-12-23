@@ -471,7 +471,8 @@ def box_runner(
     # client, M18 under the run's credential (OpenAgenticFramework#740; without it every call was
     # ``platform.unavailable``). A ``path`` is read from the run's checkout, where ``files.write``
     # writes; a run with no checkout stores ``content`` (``files.save_artifact@2``). The memory
-    # tools read and write through the same client (``memory``, oaf-engines#43).
+    # tools read and write through the same client (``memory``, oaf-engines#43), and
+    # ``files.read_text`` downloads a run file through it (``files``, oaf-box#16).
     workspace = spec.checkout.path if spec.checkout is not None else CHECKOUT_PATH
     client = _client_for(spec)
     return BoxToolRunner(
@@ -487,6 +488,7 @@ def box_runner(
         openapi_tools=tuple(openapi_tools),
         artifacts=client,
         memory=client,
+        files=client,
         workspace=workspace,
     )
 

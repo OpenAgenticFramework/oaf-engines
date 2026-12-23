@@ -1182,7 +1182,7 @@ wheels = [
 [[package]]
 name = "oaf-box"
 version = "0.1.0"
-source = { git = "https://github.com/OpenAgenticFramework/oaf-box.git?rev=696fced6e9aea78553ac909f7e75ed5b7236f49a#696fced6e9aea78553ac909f7e75ed5b7236f49a" }
+source = { git = "https://github.com/OpenAgenticFramework/oaf-box.git?rev=7ba26c2d34b5fc65c2c785b41312077aa751dd63#7ba26c2d34b5fc65c2c785b41312077aa751dd63" }
 dependencies = [
     { name = "cryptography" },
     { name = "httpx" },
@@ -1216,7 +1216,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
-    { name = "oaf-box", git = "https://github.com/OpenAgenticFramework/oaf-box.git?rev=696fced6e9aea78553ac909f7e75ed5b7236f49a" },
+    { name = "oaf-box", git = "https://github.com/OpenAgenticFramework/oaf-box.git?rev=7ba26c2d34b5fc65c2c785b41312077aa751dd63" },
     { name = "oaf-kernel", extras = ["openai", "anthropic", "google-genai"], git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=6f70389e6f3936aa00303690bd937d0b4dd65675" },
     { name = "pyyaml", specifier = ">=6" },
 ]

@@ -251,6 +251,32 @@ async def test_the_memory_tools_use_the_runs_own_client(monkeypatch: pytest.Monk
     ]
 
 
+async def test_read_text_downloads_through_the_runs_own_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """oaf-box#16: ``files.read_text`` downloads a run file in this process through the ``files``
+    store; built with none, every call is ``platform.unavailable``."""
+    file_id = f"fil_{'2' * 32}"
+    seen: list[tuple[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.url.path.endswith("/download-link"):
+            return httpx.Response(200, json={"url": f"/v1/files/{file_id}/content?s=x"})
+        return httpx.Response(200, content=b"plain words")
+
+    monkeypatch.setattr(
+        ledger, "new_http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    )
+    store = box_runner(_spec_with_routes(pin("tool.fetch")))._files
+    assert store is not None
+    assert await store.read_file(file_id, 100) == b"plain words"
+    assert seen == [
+        ("POST", f"/v1/files/{file_id}/download-link"),
+        ("GET", f"/v1/files/{file_id}/content"),
+    ]
+
+
 def test_save_artifact_reads_a_path_from_the_checkout_when_there_is_one() -> None:
     """``path`` is relative to the run's checkout, the directory ``files.write`` writes. Not the
     library's default (``/w/repo``), so the test cannot pass on the default."""
