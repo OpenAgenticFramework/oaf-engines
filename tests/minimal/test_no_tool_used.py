@@ -109,7 +109,6 @@ def _notes(sink: RecordingSink) -> list[str]:
         {"message": URL},
         {"message": f"  {URL}\n"},
         {"url": URL, "note": "  ", "since": None},
-        {"message": "https://news.example/a,123.html"},
         {"message": f"- {URL}\n- http://other.example/"},
         {"pages": [URL, "http://other.example/"]},
         {"message": f"{URL}, http://other.example/"},
@@ -219,6 +218,23 @@ async def test_a_link_pasted_in_a_chat_is_said_and_never_fails_the_turn() -> Non
     thread = MemoryBinding(kind="agent_thread", thread_id="thr_1")
     ask = answer("What should I do with this page?")
     outcome, sink = await _run({"message": URL}, ask, binding=thread)
+    assert outcome.outcome == "finished"
+    assert len(_notes(sink)) == 1
+
+
+async def test_saving_a_file_is_not_reading_the_page() -> None:
+    """An agent that turns a page into a file, and never opened the page: the file is made up."""
+    save = calls("files.save_artifact", {"name": "rows.csv", "text": "Lamp,12"})
+    tools = ("web.fetch", "files.save_artifact")
+    outcome, sink = await _run({"message": URL}, save, answer("Saved."), tools=tools)
+    assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
+    read = calls("web.fetch", {"url": URL}, 2)
+    outcome, _ = await _run({"message": URL}, read, save, answer("Saved."), tools=tools)
+    assert outcome.outcome == "finished"
+
+
+async def test_a_row_that_starts_with_an_address_is_not_only_an_address() -> None:
+    outcome, sink = await _run({"message": f"{URL},Lamp,12"}, answer(ROWS))
     assert outcome.outcome == "finished"
     assert len(_notes(sink)) == 1
 

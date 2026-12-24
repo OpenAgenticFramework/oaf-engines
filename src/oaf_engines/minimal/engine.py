@@ -1330,7 +1330,7 @@ class MinimalEngine:
                 return await self._fail(sink, "engine.gave_up", unread)
             if (
                 _can_read_web(state.offered)
-                and not _used_a_tool(state.history)
+                and not _used_a_tool(state.history, state.tool_ids)
                 # An earlier box of this run made calls, and what it read is not kept: unknown.
                 and not self._stored_calls
                 and not _fails_anyway(state.response, definition.output_schema is not None)
@@ -3601,13 +3601,22 @@ def _can_read_web(offered: Mapping[str, OfferedTool]) -> bool:
     return any(tool.pin.tool_id in WEB_READS for tool in offered.values())
 
 
-def _used_a_tool(history: Sequence[Message]) -> bool:
+def _used_a_tool(history: Sequence[Message], tool_ids: Mapping[str, str]) -> bool:
     """Whether any tool or child agent gave a result in ``history``: this run's calls, those an
     earlier box of it made, and a remembered conversation's, which may hold what the answer needed.
-    A refused or failed call gave nothing. The structured answer's own forced call is made after
-    this is asked, so it never counts."""
+    A refused or failed call gave nothing, and neither did saving a file: an agent that turns a page
+    into a file saves made-up rows as well as real ones. The structured answer's own forced call is
+    made after this is asked, so it never counts."""
+    saves = {
+        part.id
+        for m in history
+        for part in m.parts
+        if isinstance(part, ToolCallPart) and tool_ids.get(part.name, part.name) == SAVE_ARTIFACT
+    }
     return any(
-        isinstance(part, ToolResultPart) and not part.is_error for m in history for part in m.parts
+        isinstance(part, ToolResultPart) and not part.is_error and part.tool_call_id not in saves
+        for m in history
+        for part in m.parts
     )
 
 
@@ -3640,7 +3649,9 @@ def _only_addresses(given: Sequence[Any]) -> bool:
     was made from. A bare mark between addresses (``-``) is not a word."""
     if not given or not all(isinstance(value, str) for value in given):
         return False
-    words = [word for value in given for word in value.split() if re.search(r"\w", word)]
+    words = [
+        word for value in given for word in re.split(r"[\s,]+", value) if re.search(r"\w", word)
+    ]
     return bool(words) and all(_ONLY_ADDRESS.fullmatch(word) for word in words)
 
 
