@@ -31,6 +31,16 @@ def test_engine_id_and_descriptor_follow_the_settings_file() -> None:
     assert d.supported_settings == frozenset()
 
 
+def test_pi_is_an_openai_chat_tool_with_its_adapter_pinned() -> None:
+    tool = load_tool(known_tool_path("pi"))
+    assert (tool.engine_id, tool.version, tool.protocol) == (
+        "engine_a.pi",
+        "1.11.0",
+        "openai_chat",
+    )
+    assert tool.platform_package == "pi-acp@0.0.36"
+
+
 def test_claude_code_keeps_the_old_engine_id() -> None:
     tool = load_tool(known_tool_path("claude-code"))
     assert (tool.engine_id, tool.version, tool.protocol) == (
@@ -40,17 +50,18 @@ def test_claude_code_keeps_the_old_engine_id() -> None:
     )
 
 
-@pytest.mark.parametrize("name", ["qwen-code", "claude-code"])
+@pytest.mark.parametrize("name", ["qwen-code", "claude-code", "pi"])
 def test_render_fills_only_the_known_placeholders(session: CliSession, name: str) -> None:
-    env, files = load_tool(known_tool_path(name)).render(session)
+    toolset = {"command": "/opt/py", "args": ["-m", "server"]}
+    env, files = load_tool(known_tool_path(name)).render(session, toolset)
     assert session.cli_token.get_secret_value() in env.values()
-    assert session.gate_url in env.values()
+    assert any(session.gate_url in v for v in (*env.values(), *files.values()))
     assert all("{" not in v for v in env.values())
     for text in files.values():
         assert "{gate_url}" not in text and "{token}" not in text and "{home}" not in text
 
 
-@pytest.mark.parametrize("name", ["qwen-code", "claude-code"])
+@pytest.mark.parametrize("name", ["qwen-code", "claude-code", "pi"])
 def test_no_known_tool_may_ask_to_fetch(name: str) -> None:
     assert "fetch" not in load_tool(known_tool_path(name)).allow_kinds
 
@@ -102,8 +113,8 @@ def test_an_unreadable_installed_tool_is_an_error(
         installed_tool()
 
 
-def test_known_tools_lists_both() -> None:
-    assert known_tools() == ["claude-code", "qwen-code"]
+def test_known_tools_lists_them_all() -> None:
+    assert known_tools() == ["claude-code", "pi", "qwen-code"]
 
 
 def test_an_unknown_tool_name_is_a_key_error() -> None:

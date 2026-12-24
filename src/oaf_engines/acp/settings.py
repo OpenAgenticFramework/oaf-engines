@@ -9,17 +9,24 @@ granted, the workspace paths that would let a repository reconfigure it (refused
 files that must never be in its image.
 
 **Placeholders.** ``env`` values and ``home_files`` contents may name ``{gate_url}``, ``{token}``,
-``{model}``, ``{max_tokens}`` and ``{home}``, filled per session from the ``CliSession``. Any other
-``{name}`` is refused when the file is loaded, so a typo cannot reach a tool as a literal.
+``{model}``, ``{max_tokens}`` and ``{home}``, filled per session from the ``CliSession``.
+``{max_tokens}`` is the most the gate lets one call ask for: the agent's own cap, or the file's
+``output_ceiling`` when it declares none. A tool
+whose ACP adapter does not pass on the tool servers it is handed names the platform toolset in its
+own config with ``{toolset_command}`` and ``{toolset_args}``; both are filled as JSON (a string and
+a list), so they are written without quotes. Any other ``{name}`` is refused when the file is
+loaded, so a typo cannot reach a tool as a literal.
 
 **The engine id** is ``engine_a.<name>`` with ``-`` as ``_``, and its version is the tool's pinned
 version, so an image is named by the tool it carries.
 """
 
+import json
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from oaf_kernel.contracts.m07_engines import EngineDescriptor
@@ -42,7 +49,9 @@ __all__ = [
 TOOL_ENV = "OAF_CODING_TOOL"
 
 #: The names a value may use, filled from the session.
-PLACEHOLDERS: frozenset[str] = frozenset({"gate_url", "token", "model", "max_tokens", "home"})
+PLACEHOLDERS: frozenset[str] = frozenset(
+    {"gate_url", "token", "model", "max_tokens", "home", "toolset_command", "toolset_args"}
+)
 
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _TOOLS_DIR = Path(__file__).parent / "tools"
@@ -139,18 +148,33 @@ class AcpTool(BaseModel):
             needs_git_checkout=False,
         )
 
-    def render(self, session: CliSession) -> tuple[dict[str, str], dict[str, str]]:
-        """``env`` and ``home_files`` with the session's values in place of the placeholders."""
+    def render(
+        self, session: CliSession, toolset: Mapping[str, Any] | None = None
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """``env`` and ``home_files`` with the session's values in place of the placeholders.
+        ``toolset`` is the platform toolset's tool server; ``ValueError`` when the file names it
+        and there is none, because the tool would run without a way to save its work."""
         values = {
             "gate_url": session.gate_url,
             "token": session.cli_token.get_secret_value(),
             "model": session.model,
-            "max_tokens": "" if session.max_tokens is None else str(session.max_tokens),
+            "max_tokens": str(
+                self.output_ceiling if session.max_tokens is None else session.max_tokens
+            ),
             "home": str(session.home),
         }
+        if toolset is not None:
+            values["toolset_command"] = json.dumps(toolset["command"])
+            values["toolset_args"] = json.dumps(toolset["args"])
+
+        def value(match: re.Match[str]) -> str:
+            name = match.group(1)
+            if name not in values:
+                raise ValueError(f"{self.name} needs the platform toolset, and there is none")
+            return values[name]
 
         def fill(text: str) -> str:
-            return _PLACEHOLDER.sub(lambda m: values[m.group(1)], text)
+            return _PLACEHOLDER.sub(value, text)
 
         return (
             {key: fill(text) for key, text in self.env.items()},

@@ -1,0 +1,65 @@
+# Pi through its ACP adapter (pi-acp starts `pi --mode rpc`), on the gate's OpenAI chat protocol.
+name: pi
+version: 1.11.0
+package: "@earendil-works/pi-coding-agent"
+platform_package: "pi-acp@0.0.36"
+command: [pi-acp]
+version_command: [pi, --version]
+protocol: openai_chat
+licence: MIT
+env:
+  # models.json names this variable, so the token is in no file the tool writes or reads.
+  OAF_GATE_TOKEN: "{token}"
+  # No version check and no model catalogue refresh: neither can leave the box.
+  PI_OFFLINE: "1"
+  PI_SKIP_VERSION_CHECK: "1"
+home_files:
+  # Project settings and extensions are never loaded, and neither are the script and tool-search
+  # extensions: the model gets the tool list itself.
+  .pi/agent/settings.json: |
+    {
+      "defaultProvider": "gate",
+      "defaultModel": "{model}",
+      "defaultProjectTrust": "never",
+      "quietStartup": true,
+      "extensions": ["-builtin:codemode", "-builtin:tool-search", "-builtin:llama.cpp"]
+    }
+  # maxTokens is what Pi asks for on every call; the gate refuses a call over the run's cap.
+  .pi/agent/models.json: |
+    {
+      "providers": {
+        "gate": {
+          "baseUrl": "{gate_url}",
+          "api": "openai-completions",
+          "apiKey": "$OAF_GATE_TOKEN",
+          "compat": {"supportsStore": false, "supportsDeveloperRole": false},
+          "models": [{"id": "{model}", "maxTokens": {max_tokens}}]
+        }
+      }
+    }
+  # The adapter drops the tool servers ACP hands it, so Pi reads the platform toolset from here.
+  # "direct" declares its tools to the model.
+  .pi/agent/mcp.json: |
+    {
+      "autoEnableCodemode": false,
+      "mcpServers": {
+        "oaf": {
+          "command": {toolset_command},
+          "args": {toolset_args},
+          "exposure": "direct"
+        }
+      }
+    }
+# Kept for the repair turn: Pi's sessions, and the adapter's map from its session ids to them.
+session_paths: [.pi/agent/sessions, .pi/pi-acp]
+# Pi asks no permission before a call, so these kinds limit nothing it does by itself; the box and
+# the step gate do. They answer the few questions an ACP tool may still ask.
+allow_kinds: [read, edit, delete, move, search, execute, think, other]
+# Project settings can add extensions, tool servers and providers.
+refuse_paths: [.pi]
+login_paths: [.pi/agent/auth.json]
+# How the tool writes a file, for the check run before the tool is listed.
+check_write:
+  tool: write
+  path_arg: path
+  content_arg: content

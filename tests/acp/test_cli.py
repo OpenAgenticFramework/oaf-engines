@@ -231,3 +231,63 @@ async def test_a_tool_naming_no_session_store_cannot_be_repaired(
     await cli.launch(cli.invocation(session, stdin="t", resume=False))
     with pytest.raises(CliRefused, match="cannot continue a session"):
         cli.invocation(session, stdin="fix it", resume=True)
+
+
+def test_a_settings_file_can_name_the_toolset_in_the_tools_own_config(tmp_path: Path) -> None:
+    """Pi's adapter drops the tool servers ACP hands it, so Pi reads the toolset from its own
+    config file. The tools are declared to the model, not behind Pi's scripts or tool search."""
+    session = make_session(tmp_path)
+    cli = AcpCli(load_tool(known_tool_path("pi")), python='/opt/a "b"/py')
+    cli.tool_server_file(tmp_path, socket_path="/run/t.sock")
+    cli.invocation(session, stdin="t", resume=False)
+    agent = session.home / ".pi" / "agent"
+    assert json.loads((agent / "mcp.json").read_text()) == {
+        "autoEnableCodemode": False,
+        "mcpServers": {
+            SERVER_NAME: {
+                "command": '/opt/a "b"/py',
+                "args": ["-m", TOOLSET_SERVER_MODULE, "--socket", "/run/t.sock"],
+                "exposure": "direct",
+            }
+        },
+    }
+    [provider] = json.loads((agent / "models.json").read_text())["providers"].values()
+    assert provider["baseUrl"] == session.gate_url
+    assert [m["id"] for m in provider["models"]] == [session.model]
+    assert all(PLANTED_TOKEN not in p.read_text() for p in agent.iterdir() if p.is_file())
+
+
+def test_the_toolset_placeholders_need_a_toolset(tmp_path: Path) -> None:
+    session = make_session(tmp_path)
+    session.tool_servers.write_text("{}")
+    with pytest.raises(CliRefused, match="toolset"):
+        AcpCli(load_tool(known_tool_path("pi"))).invocation(session, stdin="t", resume=False)
+
+
+async def test_pi_keeps_its_sessions_for_the_repair_turn_and_no_login(tmp_path: Path) -> None:
+    cli = AcpCli(load_tool(known_tool_path("pi")), opener=Opener())
+    session = make_session(tmp_path)
+    cli.tool_server_file(tmp_path, socket_path="/run/t.sock")
+    await cli.launch(cli.invocation(session, stdin="t", resume=False))
+    kept = [session.home / ".pi/agent/sessions/ws/s.jsonl", session.home / ".pi/pi-acp/m.json"]
+    dropped = [session.home / ".pi/agent/auth.json", session.home / ".pi/agent/extensions/x.ts"]
+    for path in (*kept, *dropped):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+    cli.invocation(session, stdin="fix it", resume=True)
+    assert all(p.exists() for p in kept)
+    assert not any(p.exists() for p in dropped)
+
+
+@pytest.mark.parametrize("declared,sent", [(1024, 1024), (None, 32000)])
+def test_pi_asks_for_no_more_output_than_the_gate_allows(
+    tmp_path: Path, declared: int | None, sent: int
+) -> None:
+    """The gate refuses a call over the agent's cap, or over the tool's ceiling when the agent
+    declares none. Pi asks for 16384 unless its model entry says otherwise."""
+    session = make_session(tmp_path, max_tokens=declared)
+    cli = AcpCli(load_tool(known_tool_path("pi")))
+    cli.tool_server_file(tmp_path, socket_path="/run/t.sock")
+    cli.invocation(session, stdin="t", resume=False)
+    models = json.loads((session.home / ".pi/agent/models.json").read_text())
+    assert [m["maxTokens"] for m in models["providers"]["gate"]["models"]] == [sent]
