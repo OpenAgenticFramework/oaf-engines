@@ -18,6 +18,7 @@ from oaf_engines.acp.settings import (
 )
 from oaf_engines.coding.cli import CliSession
 from oaf_engines.engine_a.adapter import SUPPLIED_OPTIONAL_EVENTS
+from tests.acp.conftest import make_session
 
 
 def test_engine_id_and_descriptor_follow_the_settings_file() -> None:
@@ -115,6 +116,18 @@ def test_an_unreadable_installed_tool_is_an_error(
 
 def test_known_tools_lists_them_all() -> None:
     assert known_tools() == ["claude-code", "pi", "qwen-code"]
+
+
+@pytest.mark.parametrize("name", known_tools())
+@pytest.mark.parametrize("declared,told", [(1023, "1023"), (None, "32000")])
+def test_every_known_tool_is_told_the_output_cap(
+    tmp_path: Path, name: str, declared: int | None, told: str
+) -> None:
+    """The gate refuses a call that asks for more, so a tool left on its own default fails every
+    call of an agent with a lower cap."""
+    session = make_session(tmp_path, max_tokens=declared)
+    env, files = load_tool(known_tool_path(name)).render(session, {"command": "p", "args": []})
+    assert any(told in text for text in (*env.values(), *files.values()))
 
 
 def test_an_unknown_tool_name_is_a_key_error() -> None:
