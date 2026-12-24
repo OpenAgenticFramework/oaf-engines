@@ -249,6 +249,33 @@ async def test_a_turn_that_reached_memory_is_not_shown_twice() -> None:
     assert len([name for name, _ in script.shown() if name != "result"]) == 2
 
 
+async def test_a_saved_file_is_kept_when_its_turn_already_reached_memory() -> None:
+    platform, spec = Platform(), _remembering()
+    memory: dict[str, Any] = {}
+    saved = {"file_id": "file_0190c0de0000700080000000000000f1"}
+    turns = [calls(SAVE.tool_id, {"name": "rows.csv", "text": "x"}), answer("saved")]
+    inputs = [{"message": "save it"}]
+    await _box(platform, spec, Script(*turns), inputs=inputs, memory=memory, save=saved)
+    ends = [i for i, e in enumerate(platform.stream) if e["type"] == "run.output.produced"]
+    del platform.stream[ends[0] :]
+    script = Script(answer("done"))
+    _, _, sink = await _box(platform, spec, script, inputs=inputs, memory=memory, save=saved)
+    outputs = [e.payload["file_ids"] for e in sink.events if e.type == "run.output.produced"]
+    assert outputs[0] == [saved["file_id"]]
+    assert len([name for name, _ in script.shown() if name != "result"]) == 1
+
+
+async def test_an_answered_messages_file_is_not_the_next_ones_output() -> None:
+    platform, spec = Platform(), _spec(long_lived=True)
+    saved = {"file_id": "file_0190c0de0000700080000000000000f1"}
+    turns = [calls(SAVE.tool_id, {"name": "a.csv", "text": "x"}), answer("saved"), None]
+    inputs = [{"message": "save it"}, {"message": "thanks"}]
+    await _box(platform, spec, Script(*turns), inputs=inputs, save=saved)
+    _, _, sink = await _box(platform, spec, Script(answer("ok")), inputs=inputs, save=saved)
+    outputs = [e.payload["file_ids"] for e in sink.events if e.type == "run.output.produced"]
+    assert outputs[0] == []
+
+
 async def test_the_same_message_twice_does_not_hide_the_agent_the_second_one_asked() -> None:
     platform, spec = Platform(), _remembering()
     memory: dict[str, Any] = {}

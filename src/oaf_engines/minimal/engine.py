@@ -2625,6 +2625,18 @@ class MinimalEngine:
             for part in in_memory
             if isinstance(part, ToolCallPart)
         }
+        # Saving a file writes nothing outside the run, so it has no ledger row and is one of the
+        # reads: the file is still this run's output, also when its turn is in memory already.
+        for read in reads:
+            saver = next(
+                (t.descriptor for t in state.offered.values() if t.pin.tool_id == read.tool_id),
+                None,
+            )
+            if saver is None or not self._owed(read):
+                continue
+            saved = _saved_file(saver, stored_result(read.output, read.error, True))
+            if saved is not None and saved not in self.saved_files:
+                self.saved_files.append(saved)
         # In memory a tool is named by its id, an agent as ``agent.<id>`` (``tool_ids``).
         reads = [r for r in reads if (r.tool_id, args_digest(dict(r.input))) not in there]
         children = [c for c in children if (f"agent.{c.content[0]}", c.content[2]) not in there]
@@ -2747,11 +2759,6 @@ class MinimalEngine:
             # A page whose record was cut was read all the same, so the run did not go without.
             unread = _unread(result) if prior.output or prior.error is not None else None
             self.web_reads.append((_host_of(prior.input.get("url")), unread))
-        # Saving a file writes nothing outside the run, so it has no ledger row and comes back here:
-        # the file is still this run's output, and the model has no reason to save it again.
-        saved = _saved_file(offered.descriptor, result)
-        if saved is not None and saved not in self.saved_files:
-            self.saved_files.append(saved)
         if prior.cut:
             return
         call = ToolCallPart(
