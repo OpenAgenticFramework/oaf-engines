@@ -53,6 +53,7 @@ class Gate:
         max_steps: int = 5,
         answers: Callable[[httpx.Request], httpx.Response] | None = None,
         output_cap: int = OUTPUT_CAP,
+        provider_kind: str | None = None,
     ) -> None:
         self.seen: list[dict[str, Any]] = []
         self.markers: list[int] = []
@@ -96,6 +97,7 @@ class Gate:
             broker_token=SecretStr(TOKEN),
             protocol=protocol,
             transport=Recording(),
+            provider_kind=provider_kind,
         )
 
     async def __aenter__(self) -> "Gate":

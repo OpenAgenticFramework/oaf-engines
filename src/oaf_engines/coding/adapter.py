@@ -319,6 +319,7 @@ class CodingCliEngine(MinimalEngine):
             broker_token=spec.broker_token,
             protocol=protocol,
             transport=self._gate_transport,
+            provider_kind=route.provider_kind,
         )
         toolset = ToolsetSocket(
             str(workdir / "toolset.sock"),
