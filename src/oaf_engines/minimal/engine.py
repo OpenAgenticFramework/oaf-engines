@@ -92,7 +92,7 @@ from oaf_kernel.contracts.m05_tools import (
     ToolResult,
     ToolRunner,
 )
-from oaf_kernel.contracts.m06_agents import AgentVersionRef, LimitName, ModelChoice
+from oaf_kernel.contracts.m06_agents import AgentVersionRef, FrozenAgent, LimitName, ModelChoice
 from oaf_kernel.contracts.m07_engines import (
     BROKER_LIMIT_CODES,
     ERROR_CODES,
@@ -938,6 +938,8 @@ class MinimalEngine:
         #: Each call of a web read (``WEB_READS``) this run made: its URL's host and why it read
         #: nothing, ``None`` when it read something (``_nothing_read``).
         self.web_reads: list[tuple[str, str | None]] = []
+        #: Whether a knowledge search of this run found passages the model was shown.
+        self._knowledge_found = False
         #: The file id of each ``files.save_artifact`` call that stored a file, once each, in save
         #: order. The run's output names them in ``file_ids`` (M07 *Engine events*), as engine A
         #: does with its own artifacts; ``_files_reported`` is how many an earlier per-input answer
@@ -1326,18 +1328,18 @@ class MinimalEngine:
             unread = _nothing_read(self.web_reads)
             if unread is not None:
                 return await self._fail(sink, "engine.gave_up", unread)
-            if _can_read_web(state.offered) and not _used_a_tool(state.history):
-                given = _given(dict(spec.task_input))
-                never = _never_read(given)
-                if never is not None and spec.memory_binding.kind == "none":
+            if (
+                _can_read_web(state.offered)
+                and not _used_a_tool(state.history)
+                and _answered(state.response, definition.output_schema is not None)
+            ):
+                never, note = _never_read(dict(spec.task_input), definition)
+                # A chat may fairly ask what to do with a link, and what the knowledge search found
+                # is something to answer from: there it is only said on the run.
+                if never and spec.memory_binding.kind == "none" and not self._knowledge_found:
                     return await self._fail(sink, "engine.gave_up", never)
-                if any(_AN_ADDRESS.search(text) for text in given):
-                    # Said on the run, failing nothing: other words came with the address and may
-                    # be all the task needs (rows to sort, each with its link), or this is a turn
-                    # of a chat, where asking what to do with a link is a fair answer.
-                    await self._send_optional(
-                        sink, "run.progress.reported", {"message": _ADDRESS_NOT_READ}
-                    )
+                if note:
+                    await self._send_optional(sink, "run.progress.reported", {"message": note})
 
         response = state.response
         assert response is not None
@@ -1754,6 +1756,7 @@ class MinimalEngine:
                 "run.input.marked_untrusted",
                 {"source": "knowledge_file", "ref": result.chunks[0].source_id},
             )
+        self._knowledge_found = self._knowledge_found or bool(result.chunks)
         return knowledge_block(result)
 
     async def _call_child(
@@ -3564,22 +3567,26 @@ def _unread(result: ToolResult) -> str | None:
     return None
 
 
-#: One web address and nothing else.
-_ONLY_ADDRESS = re.compile(r"https?://\S+", re.IGNORECASE)
 _AN_ADDRESS = re.compile(r"https?://\w", re.IGNORECASE)
+#: One web address and nothing else, with what people put around one (``<https://...>,``).
+_ONLY_ADDRESS = re.compile(r"[<(\[\"']*https?://\S+", re.IGNORECASE)
 _NOTHING_GIVEN = (
-    "the agent answered without using any tool, and the run gave it no input, so its answer comes "
-    "from nothing it read. Tell the agent in its instructions which page or feed to read and with "
-    "which tool, then run it again"
+    "the run gave the agent no input, its instructions name a page or site to read, and no tool "
+    "gave it anything, so its answer is not from there. Tell the agent in its instructions which "
+    "tool to read it with, then run it again"
 )
 _ONLY_ADDRESSES_GIVEN = (
-    "the agent was given only a web address and answered without using any tool, so the page was "
-    "never read and its answer is not that page's content. Tell the agent in its instructions to "
-    "read the address it is given, then run it again"
+    "the agent was given only a web address and no tool gave it anything, so the page was never "
+    "read and its answer is not that page's content. Tell the agent in its instructions to read "
+    "the address it is given, then run it again"
 )
 _ADDRESS_NOT_READ = (
-    "the task names a web address and the agent answered without using any tool, so that page was "
-    "not read: check the answer against it"
+    "the task names a web address and no tool gave the agent anything, so that page was not read: "
+    "check the answer against it"
+)
+_NO_INPUT_NO_TOOL = (
+    "the run gave the agent no input and no tool gave it anything, so its answer comes from its "
+    "instructions and the model alone: check it if it states facts"
 )
 
 
@@ -3590,36 +3597,67 @@ def _can_read_web(offered: Mapping[str, OfferedTool]) -> bool:
 
 
 def _used_a_tool(history: Sequence[Message]) -> bool:
-    """Whether any tool or child agent answered in ``history``: this run's calls, those an earlier
-    box of it made, and a remembered conversation's, which may hold what the answer needed. The
-    structured answer's own forced call is made after this is asked, so it never counts."""
-    return any(isinstance(part, ToolResultPart) for m in history for part in m.parts)
+    """Whether any tool or child agent gave a result in ``history``: this run's calls, those an
+    earlier box of it made, and a remembered conversation's, which may hold what the answer needed.
+    A refused or failed call gave nothing. The structured answer's own forced call is made after
+    this is asked, so it never counts."""
+    return any(
+        isinstance(part, ToolResultPart) and not part.is_error for m in history for part in m.parts
+    )
 
 
-def _given(value: Any) -> list[str]:
-    """Every non-blank text in a run's input, at any depth. Numbers and booleans say how to do the
-    task, never what it is about."""
-    if isinstance(value, str):
-        return [value.strip()] if value.strip() else []
+def _answered(response: ChatResponse | None, structured: bool) -> bool:
+    """Whether the model's turn ended as an answer. One that was filtered, cut off or empty fails
+    for that, with its own reason, and the cause is not a page nobody read. ``structured``: the
+    answer is still to be shaped by a second call, which makes one up from an empty turn too."""
+    return (
+        response is not None
+        and response.stop_reason not in ("max_tokens", "content_filter")
+        and (structured or bool(_text_of(response)))
+    )
+
+
+def _given(value: Any) -> list[Any]:
+    """Every value in a run's input that says something, at any depth: a blank text, a null and an
+    empty list or object do not."""
     if isinstance(value, Mapping):
-        return [text for item in value.values() for text in _given(item)]
+        return [leaf for item in value.values() for leaf in _given(item)]
     if isinstance(value, (list, tuple)):
-        return [text for item in value for text in _given(item)]
-    return []
+        return [leaf for item in value for leaf in _given(item)]
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return []
+    return [value]
 
 
-def _never_read(texts: Sequence[str]) -> str | None:
-    """Why an answer made with no tool call came from nothing (OpenAgenticFramework#69), or
-    ``None`` when the input held something to answer from.
+def _names_a_site(definition: FrozenAgent) -> bool:
+    """Whether the agent's own instructions name an address, or a host it is allowed to reach."""
+    said = f"{definition.configuration.prompt} {definition.configuration.guidelines or ''}".lower()
+    hosts = [re.escape(host.lower().removeprefix("*.")) for host in definition.allowed_hosts]
+    return bool(_AN_ADDRESS.search(said)) or any(
+        re.search(rf"(?<![\w-]){host}(?![\w-])", said) for host in hosts if host
+    )
 
-    Measured: an agent with a page reader answered rows of made-up data and the run succeeded.
-    Only the two inputs that leave no doubt are judged: nothing at all, and nothing but web
-    addresses. An address among other words is only said on the run (``_ADDRESS_NOT_READ``)."""
-    if not texts:
-        return _NOTHING_GIVEN
-    if all(_ONLY_ADDRESS.fullmatch(text) for text in texts):
-        return _ONLY_ADDRESSES_GIVEN
-    return None
+
+def _never_read(
+    task_input: Mapping[str, Any], definition: FrozenAgent
+) -> tuple[str | None, str | None]:
+    """Why an answer no tool fed is not one (OpenAgenticFramework#69), and what to say on the run
+    when that is not certain; each ``None`` when there is nothing to say.
+
+    Measured: an agent with a page reader answered rows of made-up data and the run succeeded. Only
+    what leaves no doubt is a failure: nothing but web addresses given, or nothing given to an agent
+    whose instructions name what to read. An address among other words may come with all the task
+    needs (rows to sort, each with its link), and an agent that writes a daily quote needs no page
+    at all."""
+    given = _given(task_input)
+    if not given:
+        return (_NOTHING_GIVEN if _names_a_site(definition) else None), _NO_INPUT_NO_TOOL
+    texts = [value for value in given if isinstance(value, str)]
+    if not any(_AN_ADDRESS.search(text) for text in texts):
+        return None, None
+    words = [word for text in texts for word in re.split(r"[\s,]+", text) if word]
+    only = all(_ONLY_ADDRESS.fullmatch(word) for word in words)
+    return (_ONLY_ADDRESSES_GIVEN if only else None), _ADDRESS_NOT_READ
 
 
 def _nothing_read(reads: list[tuple[str, str | None]]) -> str | None:
