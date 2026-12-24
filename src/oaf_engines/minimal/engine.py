@@ -159,6 +159,8 @@ from oaf_engines.harness.record import (
     UNSETTLED_STATES,
     Content,
     Marker,
+    PriorChild,
+    PriorRead,
     PriorStoredCall,
     PriorWrite,
     RunRecord,
@@ -965,6 +967,9 @@ class MinimalEngine:
         #: The next child call's index, and child calls earlier boxes began, by content -> indexes.
         self._next_child = 0
         self._child_replay: dict[tuple[str, int, str], list[int]] = {}
+        #: What earlier boxes read and which agents they asked, until shown (oaf-engines#24).
+        self._prior_reads: tuple[PriorRead, ...] = ()
+        self._prior_children: tuple[PriorChild, ...] = ()
         #: Set by ``stop``, so a long-lived run waiting for input stops waiting.
         self._stopped = asyncio.Event()
         #: Whether this run has reported ``run.input.marked_untrusted`` yet (rule 7: once).
@@ -1272,6 +1277,12 @@ class MinimalEngine:
                     self._replay = {
                         content: [i for i in items if self._write_inputs.get(i, 0) == queued.seq]
                         for content, items in self._replay.items()
+                    }
+                    # And so is an agent asked again in a new message.
+                    now = {c.index for c in self._prior_children if c.asked_in == queued.seq}
+                    self._child_replay = {
+                        content: [i for i in indexes if i in now]
+                        for content, indexes in self._child_replay.items()
                     }
                 said = build_user_turn(payload)
                 parts = [
@@ -1782,7 +1793,30 @@ class MinimalEngine:
             index = self._next_child
             self._next_child += 1
             # Written before the child is started, so a box that dies now still used the index.
-            await self._mark(sink, child_marker(index, content))
+            await self._mark(sink, self._child_marker(index, content, dict(call.arguments)))
+        return await self._ask_child(spec, sink, call, index)
+
+    def _child_marker(self, index: int, content: Content, given: Mapping[str, Any]) -> Marker:
+        """The marker of a child call with what was asked, so the next box can reach the same child
+        and show its answer. Shortened when it does not fit one event; left out
+        of a run that keeps no data."""
+        bare = child_marker(index, content)
+        if self._keeps_no_data:
+            return bare
+        whole = child_marker(index, content, given)
+        if self._fits(whole):
+            return whole
+        short = bound_event({"input": dict(given)}, budget=_CUT_INPUT_BYTES)["input"]
+        if not isinstance(short, Mapping):
+            return bare
+        cut = child_marker(index, content, short)
+        return cut if self._fits(cut) else bare
+
+    async def _ask_child(
+        self, spec: EngineRunSpec, sink: EventSink, call: ToolCallPart, index: int
+    ) -> ToolResultPart:
+        """Start child ``index``, or reach the one its key already started, and wait for it."""
+        ref = self._children[call.name]
         request = child_request(spec.run_id, ref, dict(call.arguments), index)
         self.children.append(request)
         services = self._services_for(spec)
@@ -1851,6 +1885,12 @@ class MinimalEngine:
         self._child_replay = {}
         for index, content in record.children:
             self._child_replay.setdefault(content, []).append(index)
+        self._prior_children = record.child_calls
+        # Not the reads of a run with a checkout: this box cloned it afresh, so what an earlier one
+        # read there may not be what is there now. Nor an assistant's: its reads show drafts that
+        # its writes, and the person, have changed since.
+        assistant = spec.memory_binding.kind == "assistant_conversation"
+        self._prior_reads = () if assistant or spec.checkout is not None else record.reads
 
     async def _adopt_ledger_items(self, spec: EngineRunSpec) -> None:
         """Learn the calls M09 holds for this run that this box's own markers do not name.
@@ -2344,7 +2384,9 @@ class MinimalEngine:
         reconciles it, asks a person or says it was refused, and never answers with a blind second
         send.
         """
-        outcome = await self._show_results_not_remembered(spec, sink, state, recorded, turn)
+        outcome = await self._show_results_not_remembered(
+            spec, sink, state, recorded, turn, retaken=retaken
+        )
         if outcome is not None:
             return outcome
         if not self._unsettled:
@@ -2516,7 +2558,7 @@ class MinimalEngine:
                 return {"approved_action_id": call.input["action_id"]}
         return {}
 
-    def _owed(self, call: PriorStoredCall) -> bool:
+    def _owed(self, call: PriorStoredCall | PriorRead | PriorChild) -> bool:
         """Whether ``call`` belongs to a turn no earlier box finished. A finished input's turn is
         in memory already, or its thread no longer reaches back that far."""
         return call.asked_in == 0 or call.asked_in > self._inputs_done
@@ -2528,6 +2570,8 @@ class MinimalEngine:
         state: "_TurnState",
         recorded: list[Message],
         turn: Message | None = None,
+        *,
+        retaken: bool = True,
     ) -> Stopped | None:
         """Show the model the result of each stored call an earlier box ran and never remembered.
 
@@ -2547,10 +2591,18 @@ class MinimalEngine:
 
         A row that cannot be read is left out rather than guessed at: the model then works without
         that result, which is what every box did before this.
+
+        **What it read and whom it asked is shown too** (oaf-engines#24), each at its place among
+        the writes, when this is the turn being retaken: a read from its own event, an agent's
+        answer from the same child, reached by its key and never started a second time.
         """
-        if not self._stored_calls:
+        reads = self._prior_reads if retaken else ()
+        children = self._prior_children if retaken else ()
+        if retaken:
+            self._prior_reads, self._prior_children = (), ()
+        if not (self._stored_calls or reads or children):
             return None
-        if self._ledger is None:
+        if self._stored_calls and self._ledger is None:
             self._ledger = self._build_ledger(spec)
         # The turn being retaken, if it reached memory all the same. Only that one is looked at: the
         # same call in an older turn, made or refused, says nothing about this one. A one-shot
@@ -2560,7 +2612,23 @@ class MinimalEngine:
             asked = [i for i, m in enumerate(state.history) if m.role == "user"]
             if asked and _plain(state.history[asked[-1]]) == _plain(turn):
                 in_memory = [part for m in state.history[asked[-1] :] for part in m.parts]
-        for prior in self._stored_calls:
+        if in_memory:
+            reads, children = (), ()  # the whole turn is there, these with it
+        earlier: list[PriorStoredCall | PriorRead | PriorChild] = [
+            *self._stored_calls,
+            *(r for r in reads if self._owed(r)),
+            *(c for c in children if self._owed(c)),
+        ]
+        for prior in sorted(earlier, key=lambda call: call.at):
+            if isinstance(prior, PriorRead):
+                await self._show_read(spec, sink, state, recorded, prior)
+                continue
+            if isinstance(prior, PriorChild):
+                await self._show_child(spec, sink, recorded, prior)
+                if self._stop is not None:
+                    return Stopped(reason=self._stop)
+                continue
+            assert self._ledger is not None
             state_now = self._write_states.get(prior.key)
             if state_now is None or state_now in UNSETTLED_STATES or not self._owed(prior):
                 continue
@@ -2635,6 +2703,89 @@ class MinimalEngine:
             if self._stop is not None:
                 return Stopped(reason=self._stop)
         return None
+
+    async def _show_read(
+        self,
+        spec: EngineRunSpec,
+        sink: EventSink,
+        state: "_TurnState",
+        recorded: list[Message],
+        prior: PriorRead,
+    ) -> None:
+        """Give the model what an earlier box read, instead of reading it again. Only a tool this
+        run still offers, and only one that writes nothing."""
+        offered = next(
+            (
+                t
+                for t in state.offered.values()
+                if t.pin.tool_id == prior.tool_id
+                and t.pin.schema_version == prior.schema_version
+                and not t.writes
+            ),
+            None,
+        )
+        if offered is None:
+            return
+        # Outside content stays outside: what the event says, or what the tool is.
+        outside = prior.untrusted or from_outside(offered.descriptor)
+        result = stored_result(prior.output, prior.error, outside)
+        call = ToolCallPart(
+            id=stored_call_id(f"{spec.run_id}:read:{prior.at}"),
+            name=offered.name,
+            arguments=dict(prior.input),
+        )
+        recorded.append(Message(role="assistant", parts=[call]))
+        recorded.append(Message(role="tool", parts=[self._result_part(call, result)]))
+        if prior.tool_id in WEB_READS:
+            self.web_reads.append((_host_of(prior.input.get("url")), _unread(result)))
+        await self._send_optional(
+            sink,
+            "run.progress.reported",
+            {"message": f"using the {prior.tool_id} result from before the restart"},
+        )
+        if outside and not self._marked_untrusted:
+            self._marked_untrusted = True
+            await self._send(
+                sink,
+                "run.input.marked_untrusted",
+                {"source": "tool_result", "ref": f"{prior.tool_id}:{call.id}"},
+            )
+
+    async def _show_child(
+        self, spec: EngineRunSpec, sink: EventSink, recorded: list[Message], prior: PriorChild
+    ) -> None:
+        """Give the model the answer of an agent an earlier box asked: the same child by its own
+        key, waited for if it still runs. Without it the model asked again in other words, which is
+        another key and a second child, and a child may write."""
+        agent, version, digest = prior.content
+        name = next(
+            (n for n, r in self._children.items() if (r.id, r.version) == (agent, version)), None
+        )
+        if name is None or prior.input is None:
+            return
+        call = ToolCallPart(
+            id=stored_call_id(f"{spec.run_id}:child:{prior.index}"),
+            name=name,
+            arguments=dict(prior.input),
+        )
+        if args_digest(dict(prior.input)) != digest:
+            # Only a shortened or masked copy is left: sent under the same key it is another
+            # request, which M9 refuses. The model is told, so it looks before it asks again.
+            lost = ToolResult(
+                error=ToolError(code=OUTCOME_UNKNOWN, message=_STOPPED_IN_CALL),
+                outcome_unknown=True,
+                untrusted=False,
+            )
+            part = self._result_part(call, lost)
+        else:
+            await self._send_optional(
+                sink,
+                "run.progress.reported",
+                {"message": "getting the answer of an agent asked before the restart"},
+            )
+            part = await self._ask_child(spec, sink, call, prior.index)
+        recorded.append(Message(role="assistant", parts=[call]))
+        recorded.append(Message(role="tool", parts=[part]))
 
     async def _run_call(
         self,
@@ -3023,18 +3174,20 @@ class MinimalEngine:
         with its input shortened and marked ``cut``, so a later box can show the call but never
         make it from the copy. ``None`` when no useful copy fits."""
 
-        def size(marker: Marker) -> int:
-            return event_bytes(self._masked({MARKER_FIELD: marker, "line": ""})) + _MARKER_LINE_ROOM
-
         pin = tool.pin
         marker = stored_call_marker(key, pin.tool_id, pin.schema_version, given)
-        if size(marker) <= EVENT_LIMIT_BYTES:
+        if self._fits(marker):
             return marker
         short = bound_event({"input": dict(given)}, budget=_CUT_INPUT_BYTES)["input"]
         if not isinstance(short, Mapping):
             return None
         marker = stored_call_marker(key, pin.tool_id, pin.schema_version, short, cut=True)
-        return marker if size(marker) <= EVENT_LIMIT_BYTES else None
+        return marker if self._fits(marker) else None
+
+    def _fits(self, marker: Marker) -> bool:
+        """Whether ``marker`` fits one event, as ``_mark`` sends it."""
+        size = event_bytes(self._masked({MARKER_FIELD: marker, "line": ""}))
+        return size + _MARKER_LINE_ROOM <= EVENT_LIMIT_BYTES
 
     def _write_marker(
         self,

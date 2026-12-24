@@ -56,6 +56,7 @@ cannot be done, the box stops: "could not read" is never "nothing happened".
 """
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -79,7 +80,9 @@ __all__ = [
     "UNSETTLED_STATES",
     "WRITE_MARKER",
     "Content",
+    "PriorChild",
     "PriorEffect",
+    "PriorRead",
     "PriorStoredCall",
     "PriorWrite",
     "RunRecord",
@@ -90,9 +93,11 @@ __all__ = [
     "effect_marker",
     "marker_payload",
     "read_answers",
+    "read_child_calls",
     "read_effects",
     "read_inputs_done",
     "read_markers",
+    "read_reads",
     "read_stored_calls",
     "recover_run",
     "step_marker",
@@ -163,6 +168,39 @@ class PriorStoredCall:
     cut: bool = False
     #: The run input whose turn made it: the newest accepted before its marker, ``0`` for none.
     asked_in: int = 0
+    #: Where its first marker stands in the run's stream, to show calls in the order they were made.
+    #: Not part of which call it is.
+    at: int = field(default=0, compare=False)
+
+
+@dataclass(frozen=True)
+class PriorRead:
+    """A call an earlier box made outside M9's ledger, whole, from its ``run.tool_call.completed``
+    (oaf-engines#24). The ledger holds no result of a read, so the event is the only record."""
+
+    tool_id: str
+    schema_version: int
+    input: Mapping[str, Any]
+    output: Mapping[str, Any]
+    error: Mapping[str, Any] | None
+    untrusted: bool
+    asked_in: int = 0
+    at: int = 0
+
+
+@dataclass(frozen=True)
+class PriorChild:
+    """An agent an earlier box asked: the index its key is made of, and what was asked.
+
+    ``input`` is ``None`` when it was not recorded (a run that keeps no data, or a box from before
+    it was). One whose digest is not ``content``'s is a shortened or masked copy: it is shown and
+    never sent."""
+
+    index: int
+    content: Content
+    input: Mapping[str, Any] | None
+    asked_in: int = 0
+    at: int = 0
 
 
 @dataclass(frozen=True)
@@ -197,9 +235,13 @@ class RunRecord:
     #: What earlier boxes answered to each finished input, by ``seq`` (``read_answers``): a run with
     #: no memory binding rebuilds the turns it skips from it (oaf-engines#28).
     answers: Mapping[int, str] = field(default_factory=dict)
+    #: The reads earlier boxes finished, in order (``read_reads``).
+    reads: tuple[PriorRead, ...] = ()
+    #: The child calls of ``children`` with what was asked, in order (``read_child_calls``).
+    child_calls: tuple[PriorChild, ...] = ()
 
 
-def child_marker(index: int, content: Content) -> Marker:
+def child_marker(index: int, content: Content, given: Mapping[str, Any] | None = None) -> Marker:
     agent, version, digest = content
     return {
         "kind": CHILD_MARKER,
@@ -207,6 +249,7 @@ def child_marker(index: int, content: Content) -> Marker:
         "agent": agent,
         "version": version,
         "args_digest": digest,
+        **({"input": dict(given)} if given is not None else {}),
     }
 
 
@@ -315,6 +358,87 @@ def read_children(events: Iterable[Mapping[str, Any]]) -> list[tuple[int, Conten
     return [found[i] for i in sorted(found)]
 
 
+def read_child_calls(events: Iterable[Mapping[str, Any]]) -> list[PriorChild]:
+    """The child calls earlier boxes began, once per index, in the order they began."""
+    found: dict[int, PriorChild] = {}
+    current = 0
+    for at, event in enumerate(events):
+        if event.get("type") == INPUT_ACCEPTED:
+            current = max(current, _seq_of(event) or 0)
+            continue
+        for body in _markers([event]):
+            if body["kind"] != CHILD_MARKER:
+                continue
+            [(index, content)] = read_children([event])
+            given = body.get("input")
+            if given is not None and not isinstance(given, Mapping):
+                raise ApiError(RECORD_UNREADABLE, status=409)
+            call = PriorChild(
+                index,
+                content,
+                dict(given) if given is not None else None,
+                asked_in=current,
+                at=at,
+            )
+            found.setdefault(index, call)
+    return list(found.values())
+
+
+#: How ``harness.bounded`` ends a string it cut, and what it puts in place of a whole field.
+_CUT_TEXT = re.compile(
+    r"\n\[truncated: \d+ of \d+ bytes shown in this record\]\Z"
+    r"|\Arecord over the event limit: \d+ bytes, not stored\Z"
+)
+
+
+def _was_cut(value: Any) -> bool:
+    if isinstance(value, str):
+        return _CUT_TEXT.search(value) is not None
+    if isinstance(value, Mapping):
+        return any(_was_cut(item) for item in value.values())
+    return isinstance(value, list) and any(_was_cut(item) for item in value)
+
+
+def read_reads(events: Iterable[Mapping[str, Any]]) -> list[PriorRead]:
+    """The calls the run's boxes finished outside M9's ledger, in order, from their
+    ``run.tool_call.completed`` events. A write names its ``ledger_key`` and is not one.
+
+    **Only a whole record.** An event is cut to fit M9's limit, and a run that keeps no data stores
+    none, so what is missing here is read again: part of a page is never shown as the page."""
+    found: list[PriorRead] = []
+    current = 0
+    for at, event in enumerate(events):
+        if event.get("type") == INPUT_ACCEPTED:
+            current = max(current, _seq_of(event) or 0)
+        if event.get("type") != "run.tool_call.completed":
+            continue
+        body = _output_of(event)
+        tool_id, version, given = body.get("tool_id"), body.get("schema_version"), body.get("input")
+        output, error = body.get("output"), body.get("error")
+        if (
+            body.get("ledger_key")
+            or not isinstance(tool_id, str)
+            or type(version) is not int
+            or not isinstance(given, Mapping)
+            or not (isinstance(output, Mapping) or isinstance(error, Mapping))
+            or _was_cut([given, output, error])
+        ):
+            continue
+        found.append(
+            PriorRead(
+                tool_id,
+                version,
+                dict(given),
+                dict(output) if isinstance(output, Mapping) else {},
+                dict(error) if isinstance(error, Mapping) else None,
+                untrusted=body.get("untrusted") is not False,  # unknown is never read as clean
+                asked_in=current,
+                at=at,
+            )
+        )
+    return found
+
+
 def read_stored_calls(events: Iterable[Mapping[str, Any]]) -> list[PriorStoredCall]:
     """The stored calls the run's boxes began to run, once per key, in the order they began.
 
@@ -324,13 +448,13 @@ def read_stored_calls(events: Iterable[Mapping[str, Any]]) -> list[PriorStoredCa
     cannot be read is the record unreadable, never a call skipped."""
     found: dict[str, PriorStoredCall] = {}
     current = 0
-    marked: list[tuple[int, Mapping[str, Any]]] = []
-    for event in events:
+    marked: list[tuple[int, int, Mapping[str, Any]]] = []
+    for at, event in enumerate(events):
         if event.get("type") == INPUT_ACCEPTED:
             current = max(current, _seq_of(event) or 0)
         else:
-            marked.extend((current, body) for body in _markers([event]))
-    for asked_in, body in marked:
+            marked.extend((at, current, body) for body in _markers([event]))
+    for at, asked_in, body in marked:
         if body["kind"] != STORED_CALL_MARKER:
             continue
         try:
@@ -348,6 +472,7 @@ def read_stored_calls(events: Iterable[Mapping[str, Any]]) -> list[PriorStoredCa
                 dict(given),
                 cut=body.get("cut") is True,
                 asked_in=asked_in,
+                at=at,
             )
         except (KeyError, TypeError):
             raise ApiError(RECORD_UNREADABLE, status=409) from None
@@ -555,4 +680,6 @@ async def recover_run(spec: EngineRunSpec, client: BoxClient | None = None) -> R
         current_input=current,
         input_steps=input_steps,
         answers=read_answers(events),
+        reads=tuple(read_reads(events)),
+        child_calls=tuple(read_child_calls(events)),
     )
