@@ -163,7 +163,16 @@ class AcpCli:
             ):
                 raise CliRefused(CANNOT_REPAIR)
             load = first.session_id
-        env_values, files = self.tool.render(session)
+        try:
+            data = json.loads(session.tool_servers.read_text("utf-8"))
+        except (OSError, ValueError) as err:
+            raise CliRefused(f"the tool server file could not be read: {err}") from err
+        servers = [s for s in data.get("mcpServers", []) if isinstance(s, dict)]
+        toolset = next((s for s in servers if s.get("name") == SERVER_NAME), None)
+        try:
+            env_values, files = self.tool.render(session, toolset)
+        except ValueError as err:
+            raise CliRefused(str(err)) from err
         try:
             _empty(session.home, self.tool.session_paths if resume else ())
             for name, text in files.items():
@@ -181,11 +190,6 @@ class AcpCli:
         env["XDG_DATA_HOME"] = str(home / ".local" / "share")
         env["XDG_STATE_HOME"] = str(home / ".local" / "state")
         env["XDG_CACHE_HOME"] = str(home / ".cache")
-        try:
-            data = json.loads(session.tool_servers.read_text("utf-8"))
-        except (OSError, ValueError) as err:
-            raise CliRefused(f"the tool server file could not be read: {err}") from err
-        servers = [s for s in data.get("mcpServers", []) if isinstance(s, dict)]
         # ACP has no system prompt, so a new session gets the agent's instructions first in its one
         # prompt, then the save note. A repaired session was loaded with them already.
         if not resume:
