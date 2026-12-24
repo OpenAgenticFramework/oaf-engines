@@ -1355,7 +1355,7 @@ class MinimalEngine:
                 # is something to answer from: there it is only said on the run.
                 certain = spec.memory_binding.kind == "none" and not self._knowledge_found
                 if certain and _only_addresses(given):
-                    return await self._fail(sink, "engine.gave_up", _ONLY_ADDRESSES_GIVEN)
+                    return await self._fail(sink, "engine.page_not_read", _ONLY_ADDRESSES_GIVEN)
                 note: str | None = None
                 if any(isinstance(v, str) and _AN_ADDRESS.search(v) for v in given):
                     # Other words may be all the task needs: rows to sort, each with its link.

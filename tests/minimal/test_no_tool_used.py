@@ -117,7 +117,7 @@ def _notes(sink: RecordingSink) -> list[str]:
 )
 async def test_an_address_never_read_fails_the_run_and_says_why(task_input: Any) -> None:
     outcome, sink = await _run(task_input, answer(ROWS))
-    assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
+    assert (outcome.outcome, outcome.code) == ("failed", "engine.page_not_read")
     assert "run.output.produced" not in sink.types
     assert "given only a web address and no tool gave it anything" in _why(sink)
 
@@ -183,7 +183,7 @@ async def test_an_answer_that_did_not_end_keeps_its_own_reason(
 
 async def test_a_call_to_a_tool_that_does_not_exist_is_not_a_read() -> None:
     outcome, sink = await _run({"message": URL}, calls("page.open", {"url": URL}), answer(ROWS))
-    assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
+    assert (outcome.outcome, outcome.code) == ("failed", "engine.page_not_read")
     assert "no tool gave it anything" in _why(sink)
 
 
@@ -197,7 +197,7 @@ async def test_a_structured_answer_is_not_a_tool_call(said: str, stop: Any) -> N
     outcome, sink = await _run(
         {"message": URL}, _ended(stop, said), answer(ROWS), output_schema=SCHEMA
     )
-    assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
+    assert (outcome.outcome, outcome.code) == ("failed", "engine.page_not_read")
     assert "no tool gave it anything" in _why(sink)
 
 
@@ -227,7 +227,7 @@ async def test_saving_a_file_is_not_reading_the_page() -> None:
     save = calls("files.save_artifact", {"name": "rows.csv", "text": "Lamp,12"})
     tools = ("web.fetch", "files.save_artifact")
     outcome, sink = await _run({"message": URL}, save, answer("Saved."), tools=tools)
-    assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
+    assert (outcome.outcome, outcome.code) == ("failed", "engine.page_not_read")
     read = calls("web.fetch", {"url": URL}, 2)
     outcome, _ = await _run({"message": URL}, read, save, answer("Saved."), tools=tools)
     assert outcome.outcome == "finished"

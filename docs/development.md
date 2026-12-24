@@ -36,8 +36,8 @@ These hold for every change in this repository. A change that cannot keep one of
    as a separate recorded call with `fallback_of`.
 5. **Required events, in order**: `run.engine.started` first, exactly one of `run.engine.finished` or
    `run.engine.failed` last; optional events only when the descriptor declares them.
-6. **Failed tool calls go back to the agent** as tool results; the run fails only on `engine.gave_up` or a
-   limit.
+6. **Failed tool calls go back to the agent** as tool results; the run fails only on `engine.gave_up`,
+   `engine.page_not_read` or a limit.
 7. **Report `run.input.marked_untrusted`** the first time a run reads outside content, read tools included.
 8. **Fencing on every call**; stop on `run_operation.stale_fencing`.
 9. **Git (phase 6): no token in the box, never `--force` or `+refspec`, the JUnit report decides green**,
