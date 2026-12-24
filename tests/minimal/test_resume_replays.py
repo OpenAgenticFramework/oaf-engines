@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import pytest
-from oaf_kernel.contracts.m07_engines import EngineRunSpec, SnapshotRef
+from oaf_kernel.contracts.m07_engines import EngineRunSpec, MemoryBinding, SnapshotRef
 from oaf_kernel.fakes.m05_tools import FakeToolRunner
 from oaf_kernel.fakes.m07_engines import FakeInputSource
 from oaf_kernel.providers import ChatResponse, Message, ToolCallPart, ToolResultPart
@@ -19,12 +19,14 @@ from oaf_engines.harness.bounded import EVENT_LIMIT_BYTES, event_bytes
 from oaf_engines.harness.record import read_reads, recover_run
 from tests.minimal.conftest import NoInputs, RecordingSink, answer
 from tests.minimal.planted import calls, descriptor, engine, spec_for
-from tests.minimal.services import Services
+from tests.minimal.services import THREAD, Services
 from tests.minimal.test_children import CHILD, WIRE
 from tests.minimal.test_request_card_resume import _received
 
 READ = descriptor("web.fetch", hosts=("news.example",))
 SEND = descriptor("tool.send", "write_act")
+#: The platform's own tool. It is declared a read: it writes nothing outside the run.
+SAVE = descriptor("files.save_artifact").model_copy(update={"package": "oaf/builtin"})
 URL = {"url": "https://news.example/"}
 PAGE = {"status": 200, "text": "Lamp, 12"}
 
@@ -74,7 +76,7 @@ def _ask(message: str, n: int = 1) -> ChatResponse:
 
 
 def _spec(**changes: Any) -> EngineRunSpec:
-    spec = spec_for([READ, SEND])
+    spec = spec_for([READ, SEND, SAVE])
     definition = spec.definition.model_copy(update={"child_agents": (CHILD,), **changes})
     return spec.model_copy(update={"definition": definition})
 
@@ -85,14 +87,18 @@ async def _box(
     script: Script,
     page: dict[str, Any] | None = None,
     inputs: Sequence[dict[str, Any]] | None = None,
+    save: dict[str, Any] | None = None,
+    memory: dict[str, Any] | None = None,
 ) -> tuple[FakeToolRunner, Services, RecordingSink]:
     """One box of the run: the first starts it, a later one resumes it from the stream."""
-    runner = FakeToolRunner([READ, SEND])
+    runner = FakeToolRunner([READ, SEND, SAVE])
     runner.script_result("web.fetch", output=page or PAGE)
     runner.script_result("tool.send", output={"sent": True})
-    built, _, ledger = engine([script], runner, [READ, SEND])
+    if save is not None:
+        runner.script_result(SAVE.tool_id, output=save)
+    built, _, ledger = engine([script], runner, [READ, SEND, SAVE])
     ledger.get_operation = platform.get_operation
-    services = Services()
+    services = Services(memory=memory)
     built._build_services = lambda spec: services
 
     async def recorded(spec: EngineRunSpec) -> Any:
@@ -182,6 +188,80 @@ async def test_a_page_too_large_for_its_record_is_read_again() -> None:
     assert _fetched(runner) == ["web.fetch"]
 
 
+async def test_a_cut_page_counts_as_read_when_another_page_failed() -> None:
+    """One page was read, too large for its record, and one was missing. The run has something to
+    answer from, so the restart must not fail it for reading nothing."""
+    platform, spec = Platform(), _spec()
+    big = {"status": 200, "text": "x" * (EVENT_LIMIT_BYTES + 1)}
+    turns = [calls("web.fetch", URL), calls("tool.send", {"to": "x"}, 2), None]
+    await _box(platform, spec, Script(*turns), big)
+    missing = {"url": "https://news.example/gone"}
+    failed = _completed(input=missing, output={"status": 404, "text": ""})
+    platform.stream.append(failed)
+    _, _, sink = await _box(platform, spec, Script(answer("done")), big)
+    assert "run.engine.failed" not in sink.types
+    assert "run.output.produced" in sink.types
+
+
+async def test_every_page_missing_before_the_restart_still_fails_the_run() -> None:
+    platform, spec = Platform(), _spec()
+    gone = {"status": 404, "text": ""}
+    await _box(platform, spec, Script(calls("web.fetch", URL), None), gone)
+    _, _, sink = await _box(platform, spec, Script(answer("made up")), gone)
+    assert "run.engine.failed" in sink.types
+
+
+@pytest.mark.parametrize("size", [10, EVENT_LIMIT_BYTES + 1])
+async def test_a_file_saved_before_the_restart_is_still_the_runs_output(size: int) -> None:
+    """Also one too large for its record: only the text it was saved from is shortened there."""
+    platform, spec = Platform(), _spec()
+    saved = {"file_id": "file_0190c0de0000700080000000000000f1"}
+    given = {"name": "rows.csv", "text": "x" * size}
+    await _box(platform, spec, Script(calls(SAVE.tool_id, given), None), save=saved)
+    script = Script(answer("done"))
+    runner, _, sink = await _box(platform, spec, script, save=saved)
+    [output] = [e.payload for e in sink.events if e.type == "run.output.produced"]
+    assert output["file_ids"] == [saved["file_id"]]
+    assert _fetched(runner) == []
+    assert len(script.shown()) == 2
+
+
+def _remembering() -> EngineRunSpec:
+    """A long-lived run with a memory thread and no input of its own."""
+    return _spec(long_lived=True).model_copy(
+        update={
+            "memory_binding": MemoryBinding(kind="agent_thread", thread_id=THREAD),
+            "task_input": {},
+        }
+    )
+
+
+async def test_a_turn_that_reached_memory_is_not_shown_twice() -> None:
+    """The box was stopped after it remembered the turn and before its answer was reported."""
+    platform, spec = Platform(), _remembering()
+    memory: dict[str, Any] = {}
+    turns = [calls("web.fetch", URL), _ask("Send", 2), answer("sent")]
+    await _box(platform, spec, Script(*turns), inputs=[{"message": "send it"}], memory=memory)
+    ends = [i for i, e in enumerate(platform.stream) if e["type"] == "run.output.produced"]
+    del platform.stream[ends[0] :]
+    script = Script(answer("done"))
+    await _box(platform, spec, script, inputs=[{"message": "send it"}], memory=memory)
+    assert len([name for name, _ in script.shown() if name != "result"]) == 2
+
+
+async def test_the_same_message_twice_does_not_hide_the_agent_the_second_one_asked() -> None:
+    platform, spec = Platform(), _remembering()
+    memory: dict[str, Any] = {}
+    same = [{"message": "send it"}, {"message": "send it"}]
+    first = Script(_ask("Send"), answer("sent"), _ask("Send", 2), None)
+    await _box(platform, spec, first, inputs=same, memory=memory)
+    script = Script(answer("done"))
+    _, second, _ = await _box(platform, spec, script, inputs=same, memory=memory)
+    assert [c.idempotency_key for c in second.children] == [f"{spec.run_id}:child:1"]
+    # Message 1's question and answer from memory, then message 2's.
+    assert len([name for name, _ in script.shown() if name != "result"]) == 2
+
+
 async def test_a_large_question_to_an_agent_is_never_sent_shortened() -> None:
     platform, spec = Platform(), _spec()
     _, _, sink = await _box(platform, spec, Script(_ask("x" * (EVENT_LIMIT_BYTES + 1)), None))
@@ -263,14 +343,23 @@ def _completed(**changes: Any) -> dict[str, Any]:
         {"ledger_key": "k"},
         {"input": None},
         {"output": None},
-        {"output": {"rows": ["a\n[truncated: 1 of 9 bytes shown in this record]"]}},
-        {"output": "record over the event limit: 99999 bytes, not stored"},
         {"schema_version": None},
     ],
 )
 def test_a_record_that_is_not_a_whole_read_is_left_out(changes: dict[str, Any]) -> None:
     assert len(read_reads([_completed()])) == 1
     assert read_reads([_completed(**changes)]) == []
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        {"rows": ["a\n[truncated: 1 of 9 bytes shown in this record]"]},
+        "record over the event limit: 99999 bytes, not stored",
+    ],
+)
+def test_a_result_that_was_cut_is_marked(output: Any) -> None:
+    assert [r.cut for r in read_reads([_completed(), _completed(output=output)])] == [False, True]
 
 
 def test_a_read_whose_taint_is_not_known_is_outside_content() -> None:

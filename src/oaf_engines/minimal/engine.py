@@ -970,6 +970,8 @@ class MinimalEngine:
         #: What earlier boxes read and which agents they asked, until shown (oaf-engines#24).
         self._prior_reads: tuple[PriorRead, ...] = ()
         self._prior_children: tuple[PriorChild, ...] = ()
+        #: What the newest input an earlier box answered said.
+        self._last_answered: str | None = None
         #: Set by ``stop``, so a long-lived run waiting for input stops waiting.
         self._stopped = asyncio.Event()
         #: Whether this run has reported ``run.input.marked_untrusted`` yet (rule 7: once).
@@ -1240,6 +1242,8 @@ class MinimalEngine:
                     # Answered by an earlier box of this run: its turn is already in the memory
                     # this box loaded. Not accepted again and not answered again (#76: every
                     # resume re-answered the whole conversation and never reached the new input).
+                    before = build_user_turn(dict(queued.payload))
+                    self._last_answered = _plain(before) if before is not None else None
                     if spec.memory_binding.kind == "none":
                         # No memory holds that turn, so the model would answer the next input
                         # without it (oaf-engines#28): rebuilt from the input and the answer the
@@ -1886,6 +1890,7 @@ class MinimalEngine:
         for index, content in record.children:
             self._child_replay.setdefault(content, []).append(index)
         self._prior_children = record.child_calls
+        self._last_answered = None
         # Not the reads of a run with a checkout: this box cloned it afresh, so what an earlier one
         # read there may not be what is there now. Nor an assistant's: its reads show drafts that
         # its writes, and the person, have changed since.
@@ -2596,8 +2601,8 @@ class MinimalEngine:
         the writes, when this is the turn being retaken: a read from its own event, an agent's
         answer from the same child, reached by its key and never started a second time.
         """
-        reads = self._prior_reads if retaken else ()
-        children = self._prior_children if retaken else ()
+        reads: Sequence[PriorRead] = self._prior_reads if retaken else ()
+        children: Sequence[PriorChild] = self._prior_children if retaken else ()
         if retaken:
             self._prior_reads, self._prior_children = (), ()
         if not (self._stored_calls or reads or children):
@@ -2610,10 +2615,19 @@ class MinimalEngine:
         in_memory: list[Any] = []
         if turn is not None and spec.definition.long_lived:
             asked = [i for i, m in enumerate(state.history) if m.role == "user"]
-            if asked and _plain(state.history[asked[-1]]) == _plain(turn):
+            # The message before this one may say the same ("send it" twice): then the turn in
+            # memory is that one's. Shown twice is harmless; left out, the work is done again.
+            said = _plain(turn)
+            if asked and _plain(state.history[asked[-1]]) == said and said != self._last_answered:
                 in_memory = [part for m in state.history[asked[-1] :] for part in m.parts]
-        if in_memory:
-            reads, children = (), ()  # the whole turn is there, these with it
+        there = {
+            (part.name, args_digest(dict(part.arguments)))
+            for part in in_memory
+            if isinstance(part, ToolCallPart)
+        }
+        # In memory a tool is named by its id, an agent as ``agent.<id>`` (``tool_ids``).
+        reads = [r for r in reads if (r.tool_id, args_digest(dict(r.input))) not in there]
+        children = [c for c in children if (f"agent.{c.content[0]}", c.content[2]) not in there]
         earlier: list[PriorStoredCall | PriorRead | PriorChild] = [
             *self._stored_calls,
             *(r for r in reads if self._owed(r)),
@@ -2729,6 +2743,17 @@ class MinimalEngine:
         # Outside content stays outside: what the event says, or what the tool is.
         outside = prior.untrusted or from_outside(offered.descriptor)
         result = stored_result(prior.output, prior.error, outside)
+        if prior.tool_id in WEB_READS:
+            # A page whose record was cut was read all the same, so the run did not go without.
+            unread = _unread(result) if prior.output or prior.error is not None else None
+            self.web_reads.append((_host_of(prior.input.get("url")), unread))
+        # Saving a file writes nothing outside the run, so it has no ledger row and comes back here:
+        # the file is still this run's output, and the model has no reason to save it again.
+        saved = _saved_file(offered.descriptor, result)
+        if saved is not None and saved not in self.saved_files:
+            self.saved_files.append(saved)
+        if prior.cut:
+            return
         call = ToolCallPart(
             id=stored_call_id(f"{spec.run_id}:read:{prior.at}"),
             name=offered.name,
@@ -2736,8 +2761,6 @@ class MinimalEngine:
         )
         recorded.append(Message(role="assistant", parts=[call]))
         recorded.append(Message(role="tool", parts=[self._result_part(call, result)]))
-        if prior.tool_id in WEB_READS:
-            self.web_reads.append((_host_of(prior.input.get("url")), _unread(result)))
         await self._send_optional(
             sink,
             "run.progress.reported",

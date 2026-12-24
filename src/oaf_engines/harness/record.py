@@ -184,6 +184,8 @@ class PriorRead:
     output: Mapping[str, Any]
     error: Mapping[str, Any] | None
     untrusted: bool
+    #: The record holds only part of the result: it counts as read and is never shown.
+    cut: bool = False
     asked_in: int = 0
     at: int = 0
 
@@ -403,8 +405,9 @@ def read_reads(events: Iterable[Mapping[str, Any]]) -> list[PriorRead]:
     """The calls the run's boxes finished outside M9's ledger, in order, from their
     ``run.tool_call.completed`` events. A write names its ``ledger_key`` and is not one.
 
-    **Only a whole record.** An event is cut to fit M9's limit, and a run that keeps no data stores
-    none, so what is missing here is read again: part of a page is never shown as the page."""
+    **Only a whole result is shown.** An event is cut to fit M9's limit, and one whose result was
+    cut is marked ``cut``: part of a page is never shown as the page. A shortened input says so in
+    its own text. A run that keeps no data stores neither, and has none here."""
     found: list[PriorRead] = []
     current = 0
     for at, event in enumerate(events):
@@ -420,8 +423,7 @@ def read_reads(events: Iterable[Mapping[str, Any]]) -> list[PriorRead]:
             or not isinstance(tool_id, str)
             or type(version) is not int
             or not isinstance(given, Mapping)
-            or not (isinstance(output, Mapping) or isinstance(error, Mapping))
-            or _was_cut([given, output, error])
+            or (output is None and not isinstance(error, Mapping))
         ):
             continue
         found.append(
@@ -432,6 +434,7 @@ def read_reads(events: Iterable[Mapping[str, Any]]) -> list[PriorRead]:
                 dict(output) if isinstance(output, Mapping) else {},
                 dict(error) if isinstance(error, Mapping) else None,
                 untrusted=body.get("untrusted") is not False,  # unknown is never read as clean
+                cut=_was_cut([output, error]),
                 asked_in=current,
                 at=at,
             )
