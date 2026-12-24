@@ -1355,7 +1355,11 @@ class MinimalEngine:
                 # is something to answer from: there it is only said on the run.
                 certain = spec.memory_binding.kind == "none" and not self._knowledge_found
                 if certain and _only_addresses(given):
-                    return await self._fail(sink, "engine.page_not_read", _ONLY_ADDRESSES_GIVEN)
+                    # Told to read the address only when it never tried. After a call that failed,
+                    # M9 looks for a refused site under ``engine.gave_up`` (M09, web access).
+                    tried = _tried_a_tool(state.history, state.tool_ids)
+                    code = "engine.gave_up" if tried else "engine.page_not_read"
+                    return await self._fail(sink, code, _ONLY_ADDRESSES_GIVEN)
                 note: str | None = None
                 if any(isinstance(v, str) and _AN_ADDRESS.search(v) for v in given):
                     # Other words may be all the task needs: rows to sort, each with its link.
@@ -3800,6 +3804,18 @@ def _used_a_tool(history: Sequence[Message], tool_ids: Mapping[str, str]) -> boo
     saves -= others
     return any(
         isinstance(part, ToolResultPart) and not part.is_error and part.tool_call_id not in saves
+        for m in history
+        for part in m.parts
+    )
+
+
+def _tried_a_tool(history: Sequence[Message], tool_ids: Mapping[str, str]) -> bool:
+    """Whether the agent called a tool or child agent it has, whatever came of it. Saving a file is
+    not trying to read a page, and a name the agent was never offered is not a tool. A finished turn
+    names a call by its tool id (``for_storage``), so both names are looked for."""
+    others = {tool_id for tool_id in tool_ids.values() if tool_id != SAVE_ARTIFACT}
+    return any(
+        isinstance(part, ToolCallPart) and tool_ids.get(part.name, part.name) in others
         for m in history
         for part in m.parts
     )
