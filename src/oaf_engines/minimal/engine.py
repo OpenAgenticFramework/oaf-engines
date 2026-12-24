@@ -938,6 +938,8 @@ class MinimalEngine:
         #: Each call of a web read (``WEB_READS``) this run made: its URL's host and why it read
         #: nothing, ``None`` when it read something (``_nothing_read``).
         self.web_reads: list[tuple[str, str | None]] = []
+        #: Whether a knowledge search of this run found passages the model was shown.
+        self._knowledge_found = False
         #: The file id of each ``files.save_artifact`` call that stored a file, once each, in save
         #: order. The run's output names them in ``file_ids`` (M07 *Engine events*), as engine A
         #: does with its own artifacts; ``_files_reported`` is how many an earlier per-input answer
@@ -1326,6 +1328,28 @@ class MinimalEngine:
             unread = _nothing_read(self.web_reads)
             if unread is not None:
                 return await self._fail(sink, "engine.gave_up", unread)
+            if (
+                _can_read_web(state.offered)
+                and not _used_a_tool(state.history, state.tool_ids)
+                # An earlier box of this run made calls, and what it read is not kept: unknown.
+                and not self._stored_calls
+                and not _fails_anyway(state.response, definition.output_schema is not None)
+            ):
+                given = _given(dict(spec.task_input))
+                # A chat may fairly ask what to do with a link, and what the knowledge search found
+                # is something to answer from: there it is only said on the run.
+                certain = spec.memory_binding.kind == "none" and not self._knowledge_found
+                if certain and _only_addresses(given):
+                    return await self._fail(sink, "engine.gave_up", _ONLY_ADDRESSES_GIVEN)
+                note: str | None = None
+                if any(isinstance(v, str) and _AN_ADDRESS.search(v) for v in given):
+                    # Other words may be all the task needs: rows to sort, each with its link.
+                    note = _ADDRESS_NOT_READ
+                elif not given and not self._knowledge_found:
+                    # Never a failure: an agent that writes a daily quote needs no page at all.
+                    note = _NO_INPUT_NO_TOOL
+                if note is not None:
+                    await self._send_optional(sink, "run.progress.reported", {"message": note})
 
         response = state.response
         assert response is not None
@@ -1742,6 +1766,7 @@ class MinimalEngine:
                 "run.input.marked_untrusted",
                 {"source": "knowledge_file", "ref": result.chunks[0].source_id},
             )
+        self._knowledge_found = self._knowledge_found or bool(result.chunks)
         return knowledge_block(result)
 
     async def _call_child(
@@ -3550,6 +3575,86 @@ def _unread(result: ToolResult) -> str | None:
     if isinstance(status, int) and status >= 400:
         return f"HTTP {status}"
     return None
+
+
+_AN_ADDRESS = re.compile(r"https?://\w", re.IGNORECASE)
+#: One web address and nothing else, with what people put around one (``<https://...>,``).
+_ONLY_ADDRESS = re.compile(r"[<(\[\"']*https?://\S+", re.IGNORECASE)
+_ONLY_ADDRESSES_GIVEN = (
+    "the agent was given only a web address and no tool gave it anything, so the page was never "
+    "read and its answer is not that page's content. Tell the agent in its instructions to read "
+    "the address it is given, then run it again"
+)
+_ADDRESS_NOT_READ = (
+    "the task names a web address and no tool gave the agent anything, so that page was not read: "
+    "check the answer against it"
+)
+_NO_INPUT_NO_TOOL = (
+    "the run gave the agent no input and no tool gave it anything, so its answer comes from its "
+    "instructions and the model alone: check it if it states facts"
+)
+
+
+def _can_read_web(offered: Mapping[str, OfferedTool]) -> bool:
+    """Whether the agent has a web read. Without one it could not have read anything: that is the
+    agent's setup, which the assistant's workflow check names, not this run's."""
+    return any(tool.pin.tool_id in WEB_READS for tool in offered.values())
+
+
+def _used_a_tool(history: Sequence[Message], tool_ids: Mapping[str, str]) -> bool:
+    """Whether any tool or child agent gave a result in ``history``: this run's calls, those an
+    earlier box of it made, and a remembered conversation's, which may hold what the answer needed.
+    A refused or failed call gave nothing, and neither did saving a file: an agent that turns a page
+    into a file saves made-up rows as well as real ones. The structured answer's own forced call is
+    made after this is asked, so it never counts."""
+    saves: set[str] = set()
+    others: set[str] = set()
+    for part in (p for m in history for p in m.parts if isinstance(p, ToolCallPart)):
+        saving = tool_ids.get(part.name, part.name) == SAVE_ARTIFACT
+        (saves if saving else others).add(part.id)
+    # Some servers send no call ids, or start them again each turn: an id a save shares with
+    # another call may be that call's result, so it counts as one.
+    saves -= others
+    return any(
+        isinstance(part, ToolResultPart) and not part.is_error and part.tool_call_id not in saves
+        for m in history
+        for part in m.parts
+    )
+
+
+def _fails_anyway(response: ChatResponse | None, structured: bool) -> bool:
+    """Whether the run is about to fail for how the model's turn ended, which is then the reason to
+    give: no text, or cut off. Not a ``structured`` answer: a second call shapes that one, and makes
+    it up from an empty or cut-off turn too."""
+    if response is None:
+        return True
+    return not structured and (response.stop_reason == "max_tokens" or not _text_of(response))
+
+
+def _given(value: Any) -> list[Any]:
+    """Every value in a run's input that says something, at any depth: a blank text, a null and an
+    empty list or object do not."""
+    if isinstance(value, Mapping):
+        return [leaf for item in value.values() for leaf in _given(item)]
+    if isinstance(value, (list, tuple)):
+        return [leaf for item in value for leaf in _given(item)]
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return []
+    return [value]
+
+
+def _only_addresses(given: Sequence[Any]) -> bool:
+    """Whether a run was given web addresses and nothing else at all (OpenAgenticFramework#69).
+
+    Measured: an agent with a page reader answered rows of made-up data and the run succeeded. This
+    is the one input that leaves no doubt: any other word, number or switch may be what the answer
+    was made from. A bare mark between addresses (``-``) is not a word."""
+    if not given or not all(isinstance(value, str) for value in given):
+        return False
+    words = [
+        word for value in given for word in re.split(r"[\s,]+", value) if re.search(r"\w", word)
+    ]
+    return bool(words) and all(_ONLY_ADDRESS.fullmatch(word) for word in words)
 
 
 def _nothing_read(reads: list[tuple[str, str | None]]) -> str | None:
