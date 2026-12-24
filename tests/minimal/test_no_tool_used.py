@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import pytest
-from oaf_kernel.contracts.m05_tools import ToolCall, ToolResult
+from oaf_kernel.contracts.m05_tools import ToolCall, ToolError, ToolResult
 from oaf_kernel.contracts.m06_agents import SearchResult
 from oaf_kernel.contracts.m07_engines import MemoryBinding
 from oaf_kernel.fakes.m05_tools import FakeToolRunner
@@ -33,13 +33,14 @@ SCHEMA = {"type": "object", "properties": {"rows": {"type": "array"}}, "required
 
 
 class Runner(FakeToolRunner):
-    def __init__(self) -> None:
+    def __init__(self, result: ToolResult = PAGE) -> None:
         super().__init__([])
+        self.result = result
         self.calls: list[ToolCall] = []
 
     async def execute(self, call: ToolCall) -> ToolResult:
         self.calls.append(call)
-        return PAGE
+        return self.result
 
 
 class Script:
@@ -59,10 +60,11 @@ async def _run(
     services: Services | None = None,
     prompt: str = "Answer in rows.",
     stored: Sequence[PriorStoredCall] = (),
+    result: ToolResult = PAGE,
     **agent: Any,
 ) -> tuple[Any, RecordingSink]:
     offered = [descriptor(t) for t in tools]
-    built, _, _ = engine([Script(*entries)], Runner(), offered)
+    built, _, _ = engine([Script(*entries)], Runner(result), offered)
     spec = spec_for(offered)
     configuration = spec.definition.configuration.model_copy(update={"prompt": prompt})
     definition = spec.definition.model_copy(
@@ -117,7 +119,7 @@ def _notes(sink: RecordingSink) -> list[str]:
 )
 async def test_an_address_never_read_fails_the_run_and_says_why(task_input: Any) -> None:
     outcome, sink = await _run(task_input, answer(ROWS))
-    assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
+    assert (outcome.outcome, outcome.code) == ("failed", "engine.page_not_read")
     assert "run.output.produced" not in sink.types
     assert "given only a web address and no tool gave it anything" in _why(sink)
 
@@ -183,6 +185,24 @@ async def test_an_answer_that_did_not_end_keeps_its_own_reason(
 
 async def test_a_call_to_a_tool_that_does_not_exist_is_not_a_read() -> None:
     outcome, sink = await _run({"message": URL}, calls("page.open", {"url": URL}), answer(ROWS))
+    assert (outcome.outcome, outcome.code) == ("failed", "engine.page_not_read")
+    assert "no tool gave it anything" in _why(sink)
+
+
+async def test_a_page_the_agent_tried_to_read_another_way_is_not_said_to_be_skipped() -> None:
+    """The site refused a tool that is not one of the web reads. Telling the agent to read the
+    address would not help, and M9 names the refused site only under ``engine.gave_up``."""
+    refused = ToolResult(
+        error=ToolError(code="tool.host_not_allowed", message="not allowed"), untrusted=False
+    )
+    outcome, sink = await _run(
+        {"message": URL},
+        calls("page.open", {"url": URL}),
+        answer(ROWS),
+        tools=("web.fetch", "page.open"),
+        result=refused,
+    )
+    assert "run.tool_call.completed" in sink.types
     assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
     assert "no tool gave it anything" in _why(sink)
 
@@ -197,7 +217,7 @@ async def test_a_structured_answer_is_not_a_tool_call(said: str, stop: Any) -> N
     outcome, sink = await _run(
         {"message": URL}, _ended(stop, said), answer(ROWS), output_schema=SCHEMA
     )
-    assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
+    assert (outcome.outcome, outcome.code) == ("failed", "engine.page_not_read")
     assert "no tool gave it anything" in _why(sink)
 
 
@@ -227,7 +247,7 @@ async def test_saving_a_file_is_not_reading_the_page() -> None:
     save = calls("files.save_artifact", {"name": "rows.csv", "text": "Lamp,12"})
     tools = ("web.fetch", "files.save_artifact")
     outcome, sink = await _run({"message": URL}, save, answer("Saved."), tools=tools)
-    assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
+    assert (outcome.outcome, outcome.code) == ("failed", "engine.page_not_read")
     read = calls("web.fetch", {"url": URL}, 2)
     outcome, _ = await _run({"message": URL}, read, save, answer("Saved."), tools=tools)
     assert outcome.outcome == "finished"
