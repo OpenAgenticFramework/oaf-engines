@@ -233,6 +233,17 @@ async def test_saving_a_file_is_not_reading_the_page() -> None:
     assert outcome.outcome == "finished"
 
 
+@pytest.mark.parametrize("first", ["web.fetch", "files.save_artifact"])
+async def test_a_read_that_shares_its_call_id_with_a_save_still_counts(first: str) -> None:
+    """Some servers send no call ids, or start them again each turn."""
+    steps = [calls("web.fetch", {"url": URL}), calls("files.save_artifact", {"name": "a.csv"})]
+    if first != "web.fetch":
+        steps.reverse()
+    tools = ("web.fetch", "files.save_artifact")
+    outcome, _ = await _run({"message": URL}, *steps, answer("Saved."), tools=tools)
+    assert outcome.outcome == "finished"
+
+
 async def test_a_row_that_starts_with_an_address_is_not_only_an_address() -> None:
     outcome, sink = await _run({"message": f"{URL},Lamp,12"}, answer(ROWS))
     assert outcome.outcome == "finished"

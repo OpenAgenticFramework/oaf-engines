@@ -3607,12 +3607,14 @@ def _used_a_tool(history: Sequence[Message], tool_ids: Mapping[str, str]) -> boo
     A refused or failed call gave nothing, and neither did saving a file: an agent that turns a page
     into a file saves made-up rows as well as real ones. The structured answer's own forced call is
     made after this is asked, so it never counts."""
-    saves = {
-        part.id
-        for m in history
-        for part in m.parts
-        if isinstance(part, ToolCallPart) and tool_ids.get(part.name, part.name) == SAVE_ARTIFACT
-    }
+    saves: set[str] = set()
+    others: set[str] = set()
+    for part in (p for m in history for p in m.parts if isinstance(p, ToolCallPart)):
+        saving = tool_ids.get(part.name, part.name) == SAVE_ARTIFACT
+        (saves if saving else others).add(part.id)
+    # Some servers send no call ids, or start them again each turn: an id a save shares with
+    # another call may be that call's result, so it counts as one.
+    saves -= others
     return any(
         isinstance(part, ToolResultPart) and not part.is_error and part.tool_call_id not in saves
         for m in history
