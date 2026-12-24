@@ -92,7 +92,7 @@ from oaf_kernel.contracts.m05_tools import (
     ToolResult,
     ToolRunner,
 )
-from oaf_kernel.contracts.m06_agents import AgentVersionRef, FrozenAgent, LimitName, ModelChoice
+from oaf_kernel.contracts.m06_agents import AgentVersionRef, LimitName, ModelChoice
 from oaf_kernel.contracts.m07_engines import (
     BROKER_LIMIT_CODES,
     ERROR_CODES,
@@ -1331,14 +1331,24 @@ class MinimalEngine:
             if (
                 _can_read_web(state.offered)
                 and not _used_a_tool(state.history)
-                and _answered(state.response, definition.output_schema is not None)
+                # An earlier box of this run made calls, and what it read is not kept: unknown.
+                and not self._stored_calls
+                and not _fails_anyway(state.response, definition.output_schema is not None)
             ):
-                never, note = _never_read(dict(spec.task_input), definition)
+                given = _given(dict(spec.task_input))
                 # A chat may fairly ask what to do with a link, and what the knowledge search found
                 # is something to answer from: there it is only said on the run.
-                if never and spec.memory_binding.kind == "none" and not self._knowledge_found:
-                    return await self._fail(sink, "engine.gave_up", never)
-                if note:
+                certain = spec.memory_binding.kind == "none" and not self._knowledge_found
+                if certain and _only_addresses(given):
+                    return await self._fail(sink, "engine.gave_up", _ONLY_ADDRESSES_GIVEN)
+                note: str | None = None
+                if any(isinstance(v, str) and _AN_ADDRESS.search(v) for v in given):
+                    # Other words may be all the task needs: rows to sort, each with its link.
+                    note = _ADDRESS_NOT_READ
+                elif not given and not self._knowledge_found:
+                    # Never a failure: an agent that writes a daily quote needs no page at all.
+                    note = _NO_INPUT_NO_TOOL
+                if note is not None:
                     await self._send_optional(sink, "run.progress.reported", {"message": note})
 
         response = state.response
@@ -3570,11 +3580,6 @@ def _unread(result: ToolResult) -> str | None:
 _AN_ADDRESS = re.compile(r"https?://\w", re.IGNORECASE)
 #: One web address and nothing else, with what people put around one (``<https://...>,``).
 _ONLY_ADDRESS = re.compile(r"[<(\[\"']*https?://\S+", re.IGNORECASE)
-_NOTHING_GIVEN = (
-    "the run gave the agent no input, its instructions name a page or site to read, and no tool "
-    "gave it anything, so its answer is not from there. Tell the agent in its instructions which "
-    "tool to read it with, then run it again"
-)
 _ONLY_ADDRESSES_GIVEN = (
     "the agent was given only a web address and no tool gave it anything, so the page was never "
     "read and its answer is not that page's content. Tell the agent in its instructions to read "
@@ -3606,15 +3611,13 @@ def _used_a_tool(history: Sequence[Message]) -> bool:
     )
 
 
-def _answered(response: ChatResponse | None, structured: bool) -> bool:
-    """Whether the model's turn ended as an answer. One that was filtered, cut off or empty fails
-    for that, with its own reason, and the cause is not a page nobody read. ``structured``: the
-    answer is still to be shaped by a second call, which makes one up from an empty turn too."""
-    return (
-        response is not None
-        and response.stop_reason not in ("max_tokens", "content_filter")
-        and (structured or bool(_text_of(response)))
-    )
+def _fails_anyway(response: ChatResponse | None, structured: bool) -> bool:
+    """Whether the run is about to fail for how the model's turn ended, which is then the reason to
+    give: no text, or cut off. Not a ``structured`` answer: a second call shapes that one, and makes
+    it up from an empty or cut-off turn too."""
+    if response is None:
+        return True
+    return not structured and (response.stop_reason == "max_tokens" or not _text_of(response))
 
 
 def _given(value: Any) -> list[Any]:
@@ -3629,35 +3632,16 @@ def _given(value: Any) -> list[Any]:
     return [value]
 
 
-def _names_a_site(definition: FrozenAgent) -> bool:
-    """Whether the agent's own instructions name an address, or a host it is allowed to reach."""
-    said = f"{definition.configuration.prompt} {definition.configuration.guidelines or ''}".lower()
-    hosts = [re.escape(host.lower().removeprefix("*.")) for host in definition.allowed_hosts]
-    return bool(_AN_ADDRESS.search(said)) or any(
-        re.search(rf"(?<![\w-]){host}(?![\w-])", said) for host in hosts if host
-    )
+def _only_addresses(given: Sequence[Any]) -> bool:
+    """Whether a run was given web addresses and nothing else at all (OpenAgenticFramework#69).
 
-
-def _never_read(
-    task_input: Mapping[str, Any], definition: FrozenAgent
-) -> tuple[str | None, str | None]:
-    """Why an answer no tool fed is not one (OpenAgenticFramework#69), and what to say on the run
-    when that is not certain; each ``None`` when there is nothing to say.
-
-    Measured: an agent with a page reader answered rows of made-up data and the run succeeded. Only
-    what leaves no doubt is a failure: nothing but web addresses given, or nothing given to an agent
-    whose instructions name what to read. An address among other words may come with all the task
-    needs (rows to sort, each with its link), and an agent that writes a daily quote needs no page
-    at all."""
-    given = _given(task_input)
-    if not given:
-        return (_NOTHING_GIVEN if _names_a_site(definition) else None), _NO_INPUT_NO_TOOL
-    texts = [value for value in given if isinstance(value, str)]
-    if not any(_AN_ADDRESS.search(text) for text in texts):
-        return None, None
-    words = [word for text in texts for word in re.split(r"[\s,]+", text) if word]
-    only = all(_ONLY_ADDRESS.fullmatch(word) for word in words)
-    return (_ONLY_ADDRESSES_GIVEN if only else None), _ADDRESS_NOT_READ
+    Measured: an agent with a page reader answered rows of made-up data and the run succeeded. This
+    is the one input that leaves no doubt: any other word, number or switch may be what the answer
+    was made from. A bare mark between addresses (``-``) is not a word."""
+    if not given or not all(isinstance(value, str) for value in given):
+        return False
+    words = [word for value in given for word in value.split() if re.search(r"\w", word)]
+    return bool(words) and all(_ONLY_ADDRESS.fullmatch(word) for word in words)
 
 
 def _nothing_read(reads: list[tuple[str, str | None]]) -> str | None:

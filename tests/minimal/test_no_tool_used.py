@@ -5,10 +5,11 @@
 (OpenAgenticFramework#69).
 
 Measured: an agent with a page reader called no tool, answered rows of made-up data, and the run
-ended ``succeeded``. Given nothing but an address, or nothing when its instructions name the page,
-it now fails and says why. Where that is not certain it finishes and says so on the run.
+ended ``succeeded``. Given nothing but web addresses it now fails and says why. Where that is not
+certain it finishes and says so on the run.
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from oaf_kernel.contracts.m07_engines import MemoryBinding
 from oaf_kernel.fakes.m05_tools import FakeToolRunner
 from oaf_kernel.providers import Message
 
+from oaf_engines.harness.record import PriorStoredCall
 from tests.minimal.conftest import NoInputs, RecordingSink, answer
 from tests.minimal.planted import calls, descriptor, engine, spec_for
 from tests.minimal.services import KSET, Services, chunk
@@ -56,6 +58,7 @@ async def _run(
     binding: MemoryBinding | None = None,
     services: Services | None = None,
     prompt: str = "Answer in rows.",
+    stored: Sequence[PriorStoredCall] = (),
     **agent: Any,
 ) -> tuple[Any, RecordingSink]:
     offered = [descriptor(t) for t in tools]
@@ -71,7 +74,24 @@ async def _run(
     built._build_services = lambda spec: services or Services()  # type: ignore[assignment]
     spec = spec.model_copy(update=update)
     sink = RecordingSink(spec)
+    if stored:
+        adopt = built._adopt_record
+
+        def with_calls(*args: Any) -> Any:
+            adopted = adopt(*args)
+            built._stored_calls = list(stored)
+            return adopted
+
+        built._adopt_record = with_calls  # type: ignore[method-assign]
     return await built.start(spec, sink, NoInputs(spec)), sink
+
+
+def _ended(stop: Any, text: str) -> Any:
+    """The model's turn, ended by ``stop`` with ``text`` or with nothing."""
+    update: dict[str, Any] = {"stop_reason": stop}
+    if not text:
+        update["message"] = Message(role="assistant", parts=[])
+    return answer(text or "x").model_copy(update=update)
 
 
 def _why(sink: RecordingSink) -> str:
@@ -88,7 +108,9 @@ def _notes(sink: RecordingSink) -> list[str]:
     [
         {"message": URL},
         {"message": f"  {URL}\n"},
-        {"url": URL, "limit": 5, "again": False},
+        {"url": URL, "note": "  ", "since": None},
+        {"message": "https://news.example/a,123.html"},
+        {"message": f"- {URL}\n- http://other.example/"},
         {"pages": [URL, "http://other.example/"]},
         {"message": f"{URL}, http://other.example/"},
         {"message": f"<{URL}>"},
@@ -101,28 +123,12 @@ async def test_an_address_never_read_fails_the_run_and_says_why(task_input: Any)
     assert "given only a web address and no tool gave it anything" in _why(sink)
 
 
-NAMES_THE_PAGE: list[dict[str, Any]] = [
-    {"prompt": f"Every morning, list the rows on {URL}."},
-    {"prompt": "List what Shop.example sells.", "allowed_hosts": ("shop.example",)},
-    {"prompt": "List what shop.example sells.", "allowed_hosts": ("*.shop.example",)},
-]
-
-
-@pytest.mark.parametrize("agent", NAMES_THE_PAGE)
 @pytest.mark.parametrize("task_input", [{}, {"message": "  ", "rows": [], "since": None}])
-async def test_no_input_and_a_page_in_the_instructions_never_read_fails(
-    task_input: Any, agent: Any
-) -> None:
-    outcome, sink = await _run(task_input, answer(ROWS), **agent)
-    assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
-    assert "the run gave the agent no input" in _why(sink)
-
-
-@pytest.mark.parametrize("prompt", ["Write a quote for the day.", "Write a quote for box.com."])
-async def test_no_input_and_no_page_in_the_instructions_finishes_with_a_note(prompt: str) -> None:
-    """A daily quote needs no page: the web tool it also has does not make that a failure, and
-    ``x.com`` is not named by ``box.com``."""
-    outcome, sink = await _run({}, answer("Be kind."), prompt=prompt, allowed_hosts=("x.com",))
+async def test_no_input_and_no_tool_call_is_said_on_the_run(task_input: Any) -> None:
+    """Not a failure: a daily quote needs no page, and a site its instructions name may only be
+    the signature."""
+    prompt = "Write a quote for the day. Sign it https://acme.example"
+    outcome, sink = await _run(task_input, answer("Be kind."), prompt=prompt)
     assert outcome.outcome == "finished"
     [note] = _notes(sink)
     assert "no input" in note
@@ -130,21 +136,34 @@ async def test_no_input_and_no_page_in_the_instructions_finishes_with_a_note(pro
 
 @pytest.mark.parametrize("task_input", [{"rows": [{"price": 1, "qty": 2}]}, {"dry_run": True}])
 async def test_numbers_and_switches_are_input(task_input: Any) -> None:
-    outcome, sink = await _run(task_input, answer(ROWS), prompt=f"Read {URL} if asked.")
+    outcome, sink = await _run(task_input, answer(ROWS))
     assert outcome.outcome == "finished"
     assert _notes(sink) == []
 
 
-@pytest.mark.parametrize("task_input", [{"message": URL}, {}])
-async def test_passages_the_knowledge_search_found_are_something_to_answer_from(
-    task_input: Any,
-) -> None:
-    found = Services(searches=[SearchResult(chunks=(chunk(),), text_only=False)])
-    outcome, sink = await _run(
-        task_input, answer(ROWS), services=found, prompt=f"See {URL}", knowledge_set_id=KSET
-    )
+async def test_numbers_beside_an_address_may_be_all_the_task_needs() -> None:
+    outcome, sink = await _run({"item_url": URL, "price": 12, "qty": 3}, answer("36"))
     assert outcome.outcome == "finished"
     assert len(_notes(sink)) == 1
+
+
+async def test_a_call_an_earlier_box_made_leaves_the_run_unjudged() -> None:
+    """Box 1 read the page and proposed a write a person declined: box 2 is shown the refusal, not
+    the page, so whether it was read is not known here."""
+    earlier = PriorStoredCall(key="run:step:0", tool_id="mail.send", schema_version=1, input={})
+    outcome, sink = await _run({"message": URL}, answer(ROWS), stored=[earlier])
+    assert outcome.outcome == "finished"
+    assert _notes(sink) == []
+
+
+@pytest.mark.parametrize(("task_input", "notes"), [({"message": URL}, 1), ({}, 0)])
+async def test_passages_the_knowledge_search_found_are_something_to_answer_from(
+    task_input: Any, notes: int
+) -> None:
+    found = Services(searches=[SearchResult(chunks=(chunk(),), text_only=False)])
+    outcome, sink = await _run(task_input, answer(ROWS), services=found, knowledge_set_id=KSET)
+    assert outcome.outcome == "finished"
+    assert len(_notes(sink)) == notes
 
 
 @pytest.mark.parametrize(
@@ -157,10 +176,7 @@ async def test_passages_the_knowledge_search_found_are_something_to_answer_from(
 async def test_an_answer_that_did_not_end_keeps_its_own_reason(
     stop: Any, text: str, why: str
 ) -> None:
-    ended = answer(text or "x").model_copy(update={"stop_reason": stop})
-    if not text:
-        ended = ended.model_copy(update={"message": Message(role="assistant", parts=[])})
-    outcome, sink = await _run({"message": URL}, ended)
+    outcome, sink = await _run({"message": URL}, _ended(stop, text))
     assert outcome.outcome == "failed"
     assert why in _why(sink)
     assert "no tool gave" not in _why(sink)
@@ -172,15 +188,22 @@ async def test_a_call_to_a_tool_that_does_not_exist_is_not_a_read() -> None:
     assert "no tool gave it anything" in _why(sink)
 
 
-@pytest.mark.parametrize("said", [ROWS, ""])
-async def test_a_structured_answer_is_not_a_tool_call(said: str) -> None:
-    """The forced call that shapes the answer must not count as having read the page, also when
-    the model's own turn before it was empty."""
-    turn = answer(said or "x")
-    if not said:
-        turn = turn.model_copy(update={"message": Message(role="assistant", parts=[])})
-    outcome, sink = await _run({"message": URL}, turn, answer(ROWS), output_schema=SCHEMA)
+@pytest.mark.parametrize(
+    ("said", "stop"),
+    [(ROWS, "end"), ("", "end"), (ROWS[:9], "max_tokens"), ("", "content_filter")],
+)
+async def test_a_structured_answer_is_not_a_tool_call(said: str, stop: Any) -> None:
+    """The forced call that shapes the answer must not count as having read the page, however the
+    model's own turn before it ended: it makes rows up from an empty or cut-off one too."""
+    outcome, sink = await _run(
+        {"message": URL}, _ended(stop, said), answer(ROWS), output_schema=SCHEMA
+    )
     assert (outcome.outcome, outcome.code) == ("failed", "engine.gave_up")
+    assert "no tool gave it anything" in _why(sink)
+
+
+async def test_a_filtered_answer_with_some_text_is_judged_too() -> None:
+    outcome, sink = await _run({"message": URL}, _ended("content_filter", ROWS))
     assert "no tool gave it anything" in _why(sink)
 
 
