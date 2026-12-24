@@ -24,6 +24,7 @@ home_files:
       "quietStartup": true,
       "extensions": ["-builtin:codemode", "-builtin:tool-search", "-builtin:llama.cpp"]
     }
+  # maxTokens is what Pi asks for on every call; the gate refuses a call over the run's cap.
   .pi/agent/models.json: |
     {
       "providers": {
@@ -32,7 +33,7 @@ home_files:
           "api": "openai-completions",
           "apiKey": "$OAF_GATE_TOKEN",
           "compat": {"supportsStore": false, "supportsDeveloperRole": false},
-          "models": [{"id": "{model}"}]
+          "models": [{"id": "{model}", "maxTokens": {max_tokens}}]
         }
       }
     }

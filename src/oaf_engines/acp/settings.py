@@ -9,7 +9,9 @@ granted, the workspace paths that would let a repository reconfigure it (refused
 files that must never be in its image.
 
 **Placeholders.** ``env`` values and ``home_files`` contents may name ``{gate_url}``, ``{token}``,
-``{model}``, ``{max_tokens}`` and ``{home}``, filled per session from the ``CliSession``. A tool
+``{model}``, ``{max_tokens}`` and ``{home}``, filled per session from the ``CliSession``.
+``{max_tokens}`` is the most the gate lets one call ask for: the agent's own cap, or the file's
+``output_ceiling`` when it declares none. A tool
 whose ACP adapter does not pass on the tool servers it is handed names the platform toolset in its
 own config with ``{toolset_command}`` and ``{toolset_args}``; both are filled as JSON (a string and
 a list), so they are written without quotes. Any other ``{name}`` is refused when the file is
@@ -156,7 +158,9 @@ class AcpTool(BaseModel):
             "gate_url": session.gate_url,
             "token": session.cli_token.get_secret_value(),
             "model": session.model,
-            "max_tokens": "" if session.max_tokens is None else str(session.max_tokens),
+            "max_tokens": str(
+                self.output_ceiling if session.max_tokens is None else session.max_tokens
+            ),
             "home": str(session.home),
         }
         if toolset is not None:

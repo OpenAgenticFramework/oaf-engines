@@ -277,3 +277,17 @@ async def test_pi_keeps_its_sessions_for_the_repair_turn_and_no_login(tmp_path: 
     cli.invocation(session, stdin="fix it", resume=True)
     assert all(p.exists() for p in kept)
     assert not any(p.exists() for p in dropped)
+
+
+@pytest.mark.parametrize("declared,sent", [(1024, 1024), (None, 32000)])
+def test_pi_asks_for_no_more_output_than_the_gate_allows(
+    tmp_path: Path, declared: int | None, sent: int
+) -> None:
+    """The gate refuses a call over the agent's cap, or over the tool's ceiling when the agent
+    declares none. Pi asks for 16384 unless its model entry says otherwise."""
+    session = make_session(tmp_path, max_tokens=declared)
+    cli = AcpCli(load_tool(known_tool_path("pi")))
+    cli.tool_server_file(tmp_path, socket_path="/run/t.sock")
+    cli.invocation(session, stdin="t", resume=False)
+    models = json.loads((session.home / ".pi/agent/models.json").read_text())
+    assert [m["maxTokens"] for m in models["providers"]["gate"]["models"]] == [sent]
