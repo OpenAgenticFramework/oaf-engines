@@ -17,7 +17,8 @@ succeeded (OpenAgenticFramework#758).
 
 **Only the record is bounded.** The model is handed the tool's own result. A resumed box reads a
 write's result from M09's ledger, and a read's from these events only when nothing was cut
-(``harness.record.read_reads``), so nothing a model or a later box acts on changes. The record says plainly where it was cut: each cut string ends with
+(``harness.record.read_reads``), so nothing a model or a later box acts on changes. The record
+says plainly where it was cut: each cut string ends with
 ``[truncated: N of M bytes shown in this record]``. The longest strings are cut first, so the call's
 ids, its ``untrusted`` verdict and every short field stay exact. If cutting strings cannot bring the
 payload under the limit (very many short values), ``output``, then ``input``, then every other
