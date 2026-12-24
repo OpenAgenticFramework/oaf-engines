@@ -54,7 +54,15 @@ What the gate adds is the harness's step rule, the same as the minimal engine's:
   bill. The cap is
   enforced at **every** field the protocol declares (``output_cap_fields``), not at the one our CLI
   sends: the body is forwarded byte for byte, so a field the gate does not read still reaches the
-  provider and is still honoured: OpenAI accepts ``max_tokens`` and ``max_completion_tokens`` both.
+  provider and may still be honoured: the chat protocol spells the cap ``max_tokens`` and
+  ``max_completion_tokens``.
+
+* **The cap reaches the provider under the name it takes.** Providers on one protocol differ:
+  OpenAI's newer models refuse ``max_tokens`` and take only ``max_completion_tokens``, where
+  OpenRouter and local servers take ``max_tokens`` (oaf-engines#74). The route names the provider's
+  kind, and after every check above has passed the gate moves the cap to the field that kind takes
+  (``GateProtocol.for_provider``). The value is one the gate already allowed; nothing else in the
+  body changes. A route with no kind is forwarded as the CLI sent it.
 
 * **The broker's max-spend refusal ends the run at its limit** (oaf-runner#73). The broker answers
   a call over the run's ``max_spend`` ``403`` with the kernel error body
@@ -289,8 +297,10 @@ class ModelGate:
         protocol: GateProtocol = ANTHROPIC_MESSAGES,
         transport: httpx.AsyncBaseTransport | None = None,
         on_answered: Callable[[GateCall], Awaitable[None]] | None = None,
+        provider_kind: str | None = None,
     ) -> None:
         self._upstream = upstream.rstrip("/")
+        self._provider_kind = provider_kind
         self._cli_token = cli_token
         self._broker_token = broker_token
         self._protocol = protocol
@@ -504,6 +514,9 @@ class ModelGate:
                 return
             self._budget.take()
             await self._on_step(self._budget.used)
+            adjusted = self._protocol.for_provider(parsed, self._provider_kind)
+            if adjusted is not None:
+                body = json.dumps(adjusted).encode()
         await self._forward(writer, method, forwarded, headers, body, is_call)
 
     async def _forward(

@@ -576,3 +576,51 @@ async def test_the_one_answer_check_fails_without_the_gates_guard(
     async with Gate(OPENAI_CHAT) as g:
         assert await g.post(OPENAI_CHAT.call_path, extra={"n": 5}) == 200
     assert len(g.seen) == 1 and g.markers == [1]
+
+
+# --- the cap under the name the provider takes (oaf-engines#74) ---------------------------------
+
+
+async def test_an_openai_provider_gets_the_cap_as_max_completion_tokens_only() -> None:
+    """Measured on the hosted site, 24 Dec: OpenAI's gpt-5.4 refuses ``max_tokens`` ("Use
+    'max_completion_tokens' instead") and every coding run on it failed. The value is the one the
+    CLI asked for and the rest of the body is untouched."""
+    async with Gate(OPENAI_CHAT, provider_kind="openai") as g:
+        assert (
+            await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": 32, "temperature": 0.5}) == 200
+        )
+    sent = g.seen[0]["body"]
+    assert "max_tokens" not in sent
+    assert sent["max_completion_tokens"] == 32
+    assert sent["temperature"] == 0.5 and sent["model"] and sent["messages"] == []
+
+
+async def test_an_openai_call_naming_both_caps_keeps_the_smaller_under_the_new_name() -> None:
+    async with Gate(OPENAI_CHAT, provider_kind="openai") as g:
+        extra = {"max_tokens": 40, "max_completion_tokens": 20}
+        assert await g.post(OPENAI_CHAT.call_path, extra=extra) == 200
+    sent = g.seen[0]["body"]
+    assert "max_tokens" not in sent and sent["max_completion_tokens"] == 20
+
+
+@pytest.mark.parametrize("kind", ["openrouter", "ollama", "openai_compatible", None])
+async def test_other_providers_on_the_chat_protocol_get_the_body_as_sent(kind: Any) -> None:
+    """OpenRouter and local servers take ``max_tokens``; a route with no kind (a spec from an
+    older orchestrator) is forwarded as the CLI sent it, as before."""
+    async with Gate(OPENAI_CHAT, provider_kind=kind) as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": 32}) == 200
+    sent = g.seen[0]["body"]
+    assert sent["max_tokens"] == 32 and "max_completion_tokens" not in sent
+
+
+async def test_an_over_cap_call_to_openai_is_still_refused_before_any_rename() -> None:
+    async with Gate(OPENAI_CHAT, provider_kind="openai") as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra={"max_tokens": OUTPUT_CAP + 1}) == 400
+    assert g.seen == [] and g.gate.refused_output_caps == [OUTPUT_CAP + 1]
+
+
+async def test_the_messages_protocol_keeps_max_tokens_whatever_the_kind() -> None:
+    """``max_tokens`` is the messages API's only spelling; the rename belongs to the chat one."""
+    async with Gate(ANTHROPIC_MESSAGES, provider_kind="openai") as g:
+        assert await g.post(ANTHROPIC_MESSAGES.call_path, extra={"max_tokens": 32}) == 200
+    assert g.seen[0]["body"]["max_tokens"] == 32

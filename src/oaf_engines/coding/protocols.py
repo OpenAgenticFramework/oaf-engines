@@ -29,7 +29,7 @@ pattern rather than an exact path — a change to the gate's matching, not anoth
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from oaf_kernel.providers import ProviderProtocol
@@ -66,8 +66,8 @@ class GateProtocol:
     #: Every place this protocol's API lets a request cap the answer's output tokens. **All of
     #: them**, not the one our CLI happens to send: the gate forwards the request body byte for
     #: byte (``ModelGate._forward`` passes ``content=body``), so a field the gate does not read
-    #: still reaches the provider and is still honoured. OpenAI accepts two spellings, and a guard
-    #: reading one of them is bypassed by sending the other.
+    #: still reaches the provider and is still honoured. The chat protocol has two spellings, and
+    #: a guard reading one of them is bypassed by sending the other.
     output_cap_fields: tuple[tuple[str, ...], ...]
     #: What this provider calls each token count.
     usage_names: UsageNames
@@ -76,6 +76,11 @@ class GateProtocol:
     stream_usage_at: Mapping[str | None, tuple[str, ...]]
     #: Where a whole (not streamed) answer keeps its usage object.
     answer_usage_at: tuple[str, ...]
+    #: The one output cap field a provider kind takes, where it takes only one of
+    #: ``output_cap_fields``. OpenAI's newer models refuse ``max_tokens`` and take only
+    #: ``max_completion_tokens``, where OpenRouter and local servers take ``max_tokens``
+    #: (oaf-engines#74). A kind not named here gets the body as the CLI sent it.
+    cap_field_by_kind: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def allowed_paths(self) -> frozenset[str]:
@@ -103,6 +108,21 @@ class GateProtocol:
         tuple means it named no cap field at all and the provider's own default applies."""
         found = [_at(body, field, _MISSING) for field in self.output_cap_fields]
         return tuple(value for value in found if value is not _MISSING)
+
+    def for_provider(self, body: Mapping[str, Any], kind: str | None) -> dict[str, Any] | None:
+        """``body`` with its output cap under the one field ``kind`` takes, or ``None`` when it
+        needs no change. Called only after the gate has checked every cap the body names, so the
+        value kept is one the gate allowed: the smallest of them, which is the cap the provider
+        would have applied had it honoured them all. A body naming no cap is left as it is."""
+        target = self.cap_field_by_kind.get(kind) if kind is not None else None
+        if target is None:
+            return None
+        names = [f[0] for f in self.output_cap_fields if len(f) == 1 and f[0] in body]
+        if not names or names == [target]:
+            return None
+        changed = {k: v for k, v in body.items() if k not in names}
+        changed[target] = min(body[name] for name in names)
+        return changed
 
     def usage_of(self, raw: Any) -> dict[str, Any] | None:
         """``raw`` as M07's ``Usage`` fields, or ``None`` when it carries none."""
@@ -177,8 +197,12 @@ OPENAI_CHAT = GateProtocol(
     # ``n`` asks the provider for several answers to one request, billed and generated per answer.
     answers_field=("n",),
     # ``max_completion_tokens`` is this API's current name for the cap and ``max_tokens`` the
-    # older one; the provider still honours both, so the gate reads both.
+    # older one; a provider may honour either, so the gate reads both.
     output_cap_fields=(("max_tokens",), ("max_completion_tokens",)),
+    # OpenAI itself refuses ``max_tokens`` on its newer models ("Use 'max_completion_tokens'
+    # instead"), so a call to an ``openai`` provider carries the newer name only. Others on this
+    # protocol (OpenRouter, Ollama, other compatible servers) keep the body as sent.
+    cap_field_by_kind={"openai": "max_completion_tokens"},
     usage_names=UsageNames(
         input_tokens=("prompt_tokens",),
         output_tokens=("completion_tokens",),
