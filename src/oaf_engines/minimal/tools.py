@@ -508,9 +508,13 @@ def assistant_runner(
         raise ToolsUnavailable("only an assistant conversation's run has the assistant's tools")
     # The run's own oaf/assistant pin decides which mount is read (/oaf/packages/<64 hex>/, the
     # runner's), verified against the run's mounted trust root (M15 section 3, oaf-orchestrator#6).
+    # The mode the platform wrote into the run's input when it started it. A missing one is None,
+    # for which oaf-box asks for the agent's test run before a publish (OpenAgenticFramework#68).
+    mode = spec.task_input.get("mode")
     runner = assistant_tool_runner(
         _client_for(spec),
         conversation_id=conversation,
+        mode=mode if isinstance(mode, str) else None,
         pins=[t.pin for t in spec.definition.tools],
         emit=emit,
     )

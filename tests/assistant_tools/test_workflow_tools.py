@@ -214,6 +214,7 @@ class Assistant:
         runner = assistant_tool_runner(
             self.platform.client(),
             conversation_id=CONVERSATION,
+            mode="build_workflow",
             pins=[t.pin for t in spec.definition.tools],
             env={},
             emit=emit,

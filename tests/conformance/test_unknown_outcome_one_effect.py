@@ -69,7 +69,7 @@ class Relay:
             return httpx.Response(200, json={"id": AGENT, "name": "Helper", "revision": 1})
         if request.method == "GET" and request.url.path == "/v1/runs":
             # oaf/assistant 0.9.0 reads the draft's latest test run before a publish card
-            # (OpenAgenticFramework#750). This agent has none, which an agent's publish allows.
+            # (OpenAgenticFramework#750). This agent has none, which a workflow conversation allows.
             assert request.url.params.get("agent_id") == AGENT
             return httpx.Response(200, json={"items": [], "next_cursor": None})
         assert (request.method, request.url.path) == ("POST", "/v1/pending-actions"), request.url
@@ -130,6 +130,8 @@ class Lab:
             executor = AssistantToolExecutor(
                 self.relay.client(spec),
                 conversation_id=CONVERSATION,
+                # The one conversation that may publish an agent with no test run yet.
+                mode="build_workflow",
                 descriptors=[self.descriptor],
             )
             return BoxToolRunner(assistant=executor)
