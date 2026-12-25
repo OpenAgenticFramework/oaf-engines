@@ -13,6 +13,7 @@ other protocol's path is refused on it: a gate serving one run must not quietly 
 of another, which is what a union of every protocol's paths would do.
 """
 
+import asyncio
 import json
 from typing import Any
 
@@ -711,6 +712,34 @@ async def test_a_second_refusal_is_relayed_and_not_tried_again() -> None:
         assert not g.gate.reasoning_refused, "off was never shown to work"
     assert len(g.seen) == 2 and g.markers == [1]
     assert [(c.ok, c.status) for c in g.gate.calls] == [(False, 400)]
+
+
+async def test_a_later_failure_does_not_turn_reasoning_back_on() -> None:
+    """Two calls in flight are both refused and both sent again. One is answered and the other
+    fails for its own reason: what the first one showed still stands."""
+    gone = asyncio.Event()
+    resent: list[int] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["reasoning_effort"] == "medium":
+            return _refused(REASONING_REFUSED)
+        resent.append(1)
+        if len(resent) == 1:
+            return httpx.Response(200, json={"usage": {}})
+        await gone.wait()
+        return _refused("slow down", 429)
+
+    async with Gate(OPENAI_CHAT) as g:
+        await g.gate._http.aclose()
+        g.gate._http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        calls = [
+            asyncio.create_task(g.post(OPENAI_CHAT.call_path, extra=REASONING_CALL))
+            for _ in range(2)
+        ]
+        await asyncio.wait(calls, return_when=asyncio.FIRST_COMPLETED)
+        gone.set()
+        assert sorted(await asyncio.gather(*calls)) == [200, 429]
+        assert g.gate.reasoning_refused
 
 
 async def test_the_older_wording_of_the_refusal_counts_too() -> None:

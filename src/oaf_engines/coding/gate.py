@@ -67,8 +67,8 @@ What the gate adds is the harness's step rule, the same as the minimal engine's:
 * **Reasoning is turned off where the provider refuses it beside tools** (oaf-engines#74). OpenAI's
   chat API refuses function tools together with ``reasoning_effort`` on its newer models, and
   a coding CLI may set that field by itself. When the answer is that refusal, the
-  gate sends the same call once more with reasoning off, inside the step already taken, and sends
-  the run's later tool calls that way from the start. No agent setting is overridden: no coding
+  gate sends the same call once more with reasoning off, inside the step already taken. Once a call
+  sent that way was answered, the run's later tool calls go that way from the start. No agent setting is overridden: no coding
   engine declares ``reasoning_strategy``, so a run that asks for one is refused before it starts.
 
 * **The broker's max-spend refusal ends the run at its limit** (oaf-runner#73). The broker answers
@@ -329,7 +329,8 @@ class ModelGate:
         self.limit_hit = False
         #: Set once the broker refused a model call for the run's max spend.
         self.spend_hit = False
-        #: Set once the provider refused tools beside reasoning: later calls go with it off.
+        #: Set once the provider refused tools beside reasoning and then answered the same call
+        #: with it off: later tool calls go with it off from the start.
         self.reasoning_refused = False
         #: Models the CLI named that are not the pinned one (refused, never forwarded).
         self.refused_models: list[str] = []
@@ -566,8 +567,9 @@ class ModelGate:
                         method, url, headers=sent, content=without_reasoning
                     )
                     response = await self._http.send(request, stream=True)
-                    # Only an answer shows that off is what this provider takes.
-                    self.reasoning_refused = response.status_code < 400
+                    if response.status_code < 400:
+                        # Only an answer shows that off is what this provider takes.
+                        self.reasoning_refused = True
         except httpx.HTTPError as failure:
             if is_call:
                 self.calls.append(GateCall(self._model, ok=False, status=502))
