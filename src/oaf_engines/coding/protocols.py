@@ -138,7 +138,8 @@ class GateProtocol:
 
     def refuses_reasoning(self, answer: bytes) -> bool:
         """Whether a ``400`` body is the provider refusing tools beside reasoning. Its message
-        names both the field and the value to send instead, and only that message counts."""
+        names the tools, the field and the value to send instead. All three are asked for: a
+        refusal of the effort itself also names the field and lists that value among others."""
         if self.reasoning_off is None:
             return False
         try:
@@ -146,7 +147,9 @@ class GateProtocol:
         except ValueError:
             return False
         name, off = self.reasoning_off
-        return isinstance(message, str) and name in message and f"'{off}'" in message
+        if not isinstance(message, str):
+            return False
+        return "function tools" in message.lower() and name in message and f"'{off}'" in message
 
     def usage_of(self, raw: Any) -> dict[str, Any] | None:
         """``raw`` as M07's ``Usage`` fields, or ``None`` when it carries none."""

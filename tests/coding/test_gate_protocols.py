@@ -682,11 +682,17 @@ async def test_after_one_refusal_the_runs_later_tool_calls_go_with_reasoning_off
     [
         (400, "Unsupported parameter: 'reasoning_effort'.", REASONING_CALL),
         (400, "the context is too long", REASONING_CALL),
+        (
+            400,
+            "Unsupported value: 'reasoning_effort' does not support 'medium' with this model. "
+            "Supported values are: 'none' and 'low'.",
+            REASONING_CALL,
+        ),
         (429, REASONING_REFUSED, REASONING_CALL),
         (400, REASONING_REFUSED, {"reasoning_effort": "medium"}),
         (400, REASONING_REFUSED, {**REASONING_CALL, "reasoning_effort": "none"}),
     ],
-    ids=["field_unknown", "another_400", "not_a_400", "no_tools", "off_already"],
+    ids=["field_unknown", "another_400", "effort_refused", "not_a_400", "no_tools", "off_already"],
 )
 async def test_any_other_refusal_reaches_the_cli_as_it_came(
     status: int, message: str, extra: dict[str, Any]
@@ -702,8 +708,21 @@ async def test_a_second_refusal_is_relayed_and_not_tried_again() -> None:
     async with Gate(OPENAI_CHAT, answers=lambda _: _refused(REASONING_REFUSED)) as g:
         assert await g.post(OPENAI_CHAT.call_path, extra=REASONING_CALL) == 400
         assert REASONING_REFUSED in g.last_raw
+        assert not g.gate.reasoning_refused, "off was never shown to work"
     assert len(g.seen) == 2 and g.markers == [1]
     assert [(c.ok, c.status) for c in g.gate.calls] == [(False, 400)]
+
+
+async def test_the_older_wording_of_the_refusal_counts_too() -> None:
+    """The kernel's chat adapter met these words on gpt-5.6 models."""
+    older = (
+        "Function tools with reasoning_effort are not supported for this model in "
+        "/v1/chat/completions. Please set reasoning_effort to 'none'."
+    )
+    answers = iter([_refused(older), httpx.Response(200, json={"usage": {}})])
+    async with Gate(OPENAI_CHAT, answers=lambda _: next(answers)) as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra=REASONING_CALL) == 200
+    assert len(g.seen) == 2
 
 
 async def test_a_provider_that_takes_reasoning_beside_tools_keeps_it() -> None:

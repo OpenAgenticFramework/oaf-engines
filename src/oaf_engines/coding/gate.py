@@ -562,11 +562,12 @@ class ModelGate:
             if without_reasoning is not None and response.status_code == 400:
                 # Reading it whole closes it; ``aiter_bytes`` below still relays what was read.
                 if self._protocol.refuses_reasoning(await response.aread()):
-                    self.reasoning_refused = True
                     request = self._http.build_request(
                         method, url, headers=sent, content=without_reasoning
                     )
                     response = await self._http.send(request, stream=True)
+                    # Only an answer shows that off is what this provider takes.
+                    self.reasoning_refused = response.status_code < 400
         except httpx.HTTPError as failure:
             if is_call:
                 self.calls.append(GateCall(self._model, ok=False, status=502))
