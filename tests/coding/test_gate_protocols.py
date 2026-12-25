@@ -717,11 +717,12 @@ async def test_a_second_refusal_is_relayed_and_not_tried_again() -> None:
 async def test_a_later_failure_does_not_turn_reasoning_back_on() -> None:
     """Two calls in flight are both refused and both sent again. One is answered and the other
     fails for its own reason: what the first one showed still stands."""
-    gone = asyncio.Event()
+    both, gone = asyncio.Barrier(2), asyncio.Event()
     resent: list[int] = []
 
     async def answer(request: httpx.Request) -> httpx.Response:
         if json.loads(request.content)["reasoning_effort"] == "medium":
+            await both.wait()  # neither is refused until both are in flight
             return _refused(REASONING_REFUSED)
         resent.append(1)
         if len(resent) == 1:

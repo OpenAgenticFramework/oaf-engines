@@ -65,11 +65,12 @@ What the gate adds is the harness's step rule, the same as the minimal engine's:
   body changes. A route with no kind is forwarded as the CLI sent it.
 
 * **Reasoning is turned off where the provider refuses it beside tools** (oaf-engines#74). OpenAI's
-  chat API refuses function tools together with ``reasoning_effort`` on its newer models, and
-  a coding CLI may set that field by itself. When the answer is that refusal, the
-  gate sends the same call once more with reasoning off, inside the step already taken. Once a call
-  sent that way was answered, the run's later tool calls go that way from the start. No agent setting is overridden: no coding
-  engine declares ``reasoning_strategy``, so a run that asks for one is refused before it starts.
+  chat API refuses function tools together with ``reasoning_effort`` on its newer models, and a
+  coding CLI may set that field by itself. When the answer is that refusal, the gate sends the same
+  call once more with reasoning off, inside the step already taken. Once a call sent that way was
+  answered, the run's later tool calls go that way from the start. No agent setting is overridden:
+  no coding engine declares ``reasoning_strategy``, so a run that asks for one is refused before it
+  starts.
 
 * **The broker's max-spend refusal ends the run at its limit** (oaf-runner#73). The broker answers
   a call over the run's ``max_spend`` ``403`` with the kernel error body
