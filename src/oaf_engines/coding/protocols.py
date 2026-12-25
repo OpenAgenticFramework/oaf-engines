@@ -28,6 +28,7 @@ protocol is refused before that CLI starts.
 pattern rather than an exact path — a change to the gate's matching, not another row.
 """
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -81,6 +82,9 @@ class GateProtocol:
     #: ``max_completion_tokens``, where OpenRouter and local servers take ``max_tokens``
     #: (oaf-engines#74). A kind not named here gets the body as the CLI sent it.
     cap_field_by_kind: Mapping[str, str] = field(default_factory=dict)
+    #: The body field that sets how much the model reasons, and the value that turns it off, or
+    #: ``None`` when no provider on this protocol refuses tools beside it (``without_reasoning``).
+    reasoning_off: tuple[str, str] | None = None
 
     @property
     def allowed_paths(self) -> frozenset[str]:
@@ -123,6 +127,26 @@ class GateProtocol:
         changed = {k: v for k, v in body.items() if k not in names}
         changed[target] = min(body[name] for name in names)
         return changed
+
+    def without_reasoning(self, body: Mapping[str, Any]) -> dict[str, Any] | None:
+        """``body`` with the model's reasoning turned off, or ``None`` when that changes nothing
+        a provider could have refused: the call carries no tools, or it is off already."""
+        if self.reasoning_off is None or not body.get("tools"):
+            return None
+        name, off = self.reasoning_off
+        return None if body.get(name) == off else {**body, name: off}
+
+    def refuses_reasoning(self, answer: bytes) -> bool:
+        """Whether a ``400`` body is the provider refusing tools beside reasoning. Its message
+        names both the field and the value to send instead, and only that message counts."""
+        if self.reasoning_off is None:
+            return False
+        try:
+            message = _at(json.loads(answer), ("error", "message"))
+        except ValueError:
+            return False
+        name, off = self.reasoning_off
+        return isinstance(message, str) and name in message and f"'{off}'" in message
 
     def usage_of(self, raw: Any) -> dict[str, Any] | None:
         """``raw`` as M07's ``Usage`` fields, or ``None`` when it carries none."""
@@ -203,6 +227,9 @@ OPENAI_CHAT = GateProtocol(
     # instead"), so a call to an ``openai`` provider carries the newer name only. Others on this
     # protocol (OpenRouter, Ollama, other compatible servers) keep the body as sent.
     cap_field_by_kind={"openai": "max_completion_tokens"},
+    # OpenAI's chat API refuses function tools beside reasoning on its newer models and says to
+    # send this instead. Older models refuse the field altogether, so it is never sent first.
+    reasoning_off=("reasoning_effort", "none"),
     usage_names=UsageNames(
         input_tokens=("prompt_tokens",),
         output_tokens=("completion_tokens",),

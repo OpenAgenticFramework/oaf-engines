@@ -64,6 +64,13 @@ What the gate adds is the harness's step rule, the same as the minimal engine's:
   (``GateProtocol.for_provider``). The value is one the gate already allowed; nothing else in the
   body changes. A route with no kind is forwarded as the CLI sent it.
 
+* **Reasoning is turned off where the provider refuses it beside tools** (oaf-engines#74). OpenAI's
+  chat API refuses function tools together with ``reasoning_effort`` on its newer models, and
+  a coding CLI may set that field by itself. When the answer is that refusal, the
+  gate sends the same call once more with reasoning off, inside the step already taken, and sends
+  the run's later tool calls that way from the start. No agent setting is overridden: no coding
+  engine declares ``reasoning_strategy``, so a run that asks for one is refused before it starts.
+
 * **The broker's max-spend refusal ends the run at its limit** (oaf-runner#73). The broker answers
   a call over the run's ``max_spend`` ``403`` with the kernel error body
   ``broker.max_spend_reached``. The answer goes back to the CLI as it came; ``spend_hit`` tells the
@@ -322,6 +329,8 @@ class ModelGate:
         self.limit_hit = False
         #: Set once the broker refused a model call for the run's max spend.
         self.spend_hit = False
+        #: Set once the provider refused tools beside reasoning: later calls go with it off.
+        self.reasoning_refused = False
         #: Models the CLI named that are not the pinned one (refused, never forwarded).
         self.refused_models: list[str] = []
         #: Output caps a call asked for that were over the run's own, or not a whole number at all
@@ -503,6 +512,7 @@ class ModelGate:
                 writer, 400, "invalid_request_error", "the run reached its max_spend limit"
             )
             return
+        without_reasoning: bytes | None = None
         if is_call:
             # ``_step_allowed`` and ``take`` with no await between them: two calls in flight at
             # once cannot both take the last step.
@@ -517,7 +527,12 @@ class ModelGate:
             adjusted = self._protocol.for_provider(parsed, self._provider_kind)
             if adjusted is not None:
                 body = json.dumps(adjusted).encode()
-        await self._forward(writer, method, forwarded, headers, body, is_call)
+            quiet = self._protocol.without_reasoning(adjusted or parsed)
+            if quiet is not None:
+                without_reasoning = json.dumps(quiet).encode()
+                if self.reasoning_refused:
+                    body, without_reasoning = without_reasoning, None
+        await self._forward(writer, method, forwarded, headers, body, is_call, without_reasoning)
 
     async def _forward(
         self,
@@ -527,7 +542,10 @@ class ModelGate:
         headers: list[tuple[str, str]],
         body: bytes,
         is_call: bool,
+        without_reasoning: bytes | None,
     ) -> None:
+        """Send one request on and relay its answer. ``without_reasoning`` is the body to send
+        instead if the provider refuses this one for reasoning beside tools, or ``None``."""
         # The CLI's own token stops here: every credential header it sent is dropped and the
         # broker token, which only the gate holds, is the one the broker gets.
         sent = [
@@ -536,12 +554,19 @@ class ModelGate:
             if name.lower() not in _HOP_BY_HOP and name.lower() not in _CREDENTIAL_HEADERS
         ]
         sent.append(("x-api-key", self._broker_token.get_secret_value()))
-        request = self._http.build_request(
-            method, f"{self._upstream}{forwarded}", headers=sent, content=body
-        )
+        url = f"{self._upstream}{forwarded}"
+        request = self._http.build_request(method, url, headers=sent, content=body)
         started_at = time.monotonic()
         try:
             response = await self._http.send(request, stream=True)
+            if without_reasoning is not None and response.status_code == 400:
+                # Reading it whole closes it; ``aiter_bytes`` below still relays what was read.
+                if self._protocol.refuses_reasoning(await response.aread()):
+                    self.reasoning_refused = True
+                    request = self._http.build_request(
+                        method, url, headers=sent, content=without_reasoning
+                    )
+                    response = await self._http.send(request, stream=True)
         except httpx.HTTPError as failure:
             if is_call:
                 self.calls.append(GateCall(self._model, ok=False, status=502))
