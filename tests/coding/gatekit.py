@@ -61,6 +61,8 @@ class Gate:
         #: The ``error.message`` of the last answer ``post`` read, or ``""``. Set on every post, so
         #: a test asserting it cannot read a message left by an earlier one.
         self.last_message: str = ""
+        #: The last answer ``post`` read, headers and body, for a relayed error's own words.
+        self.last_raw: str = ""
         self.budget = StepBudget(max_steps=max_steps)
 
         async def on_step(n: int) -> None:
@@ -140,4 +142,5 @@ class Gate:
         rest = await reader.read()
         writer.close()
         self.last_message = _error_message(rest)
+        self.last_raw = rest.decode()
         return int(status_line.split()[1])

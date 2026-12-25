@@ -53,6 +53,10 @@ tool is denied, as are its web tools: the box reaches the outside only through b
 limit, which is where an agent's ``max_tokens`` is written, and never more than its own ceiling of
 32000 (``ProviderTransform.maxOutputTokens``). An agent with no cap gets that ceiling.
 
+**Reasoning.** opencode asks for ``reasoning_effort: medium`` on every model with ``gpt-5`` in its
+name, whatever this configuration says (``ProviderTransform.options``). OpenAI refuses that beside
+tools, and the gate answers the refusal (``coding.gate``).
+
 **Every model call is the agent's.** With no title given, opencode asks the model for one first, and
 that call would take one of the run's steps. The title is an argument, so it does not.
 

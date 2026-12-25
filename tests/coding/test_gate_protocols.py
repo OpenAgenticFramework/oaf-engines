@@ -13,6 +13,7 @@ other protocol's path is refused on it: a gate serving one run must not quietly 
 of another, which is what a union of every protocol's paths would do.
 """
 
+import asyncio
 import json
 from typing import Any
 
@@ -624,3 +625,144 @@ async def test_the_messages_protocol_keeps_max_tokens_whatever_the_kind() -> Non
     async with Gate(ANTHROPIC_MESSAGES, provider_kind="openai") as g:
         assert await g.post(ANTHROPIC_MESSAGES.call_path, extra={"max_tokens": 32}) == 200
     assert g.seen[0]["body"]["max_tokens"] == 32
+
+
+# --- tools beside reasoning (oaf-engines#74) ----------------------------------------------------
+
+#: OpenAI's words, as gpt-5.4 answered a coding run on the hosted site on 25 Dec 2026.
+REASONING_REFUSED = (
+    "On this model, function tools conflict with the requested 'reasoning_effort' in Chat "
+    "Completions. To disable reasoning in Chat, set 'reasoning_effort' to 'none'. For reasoning "
+    "across tool turns, check whether /v1/responses supports your model and settings."
+)
+TOOLS = [{"type": "function", "function": {"name": "bash"}}]
+#: What opencode sends for a ``gpt-5`` model.
+REASONING_CALL = {"tools": TOOLS, "reasoning_effort": "medium"}
+
+
+def _refused(message: str, status: int = 400) -> httpx.Response:
+    return httpx.Response(status, json={"error": {"message": message, "code": None}})
+
+
+def _openai(request: httpx.Request) -> httpx.Response:
+    """OpenAI's rule: tools go only with reasoning said to be off."""
+    body = json.loads(request.content)
+    if body.get("tools") and body.get("reasoning_effort") != "none":
+        return _refused(REASONING_REFUSED)
+    return httpx.Response(200, json={"usage": {"prompt_tokens": 3, "completion_tokens": 2}})
+
+
+@pytest.mark.parametrize("asked", [REASONING_CALL, {"tools": TOOLS}], ids=["medium", "unsaid"])
+async def test_a_call_refused_for_reasoning_beside_tools_is_sent_again_with_it_off(
+    asked: dict[str, Any],
+) -> None:
+    """One step and one call for the pair, and the CLI sees only the answer. A model may also
+    reason by default, so a call that names no effort is answered the same way."""
+    async with Gate(OPENAI_CHAT, answers=_openai, provider_kind="openai") as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra=asked) == 200
+    first, second = (s["body"] for s in g.seen)
+    assert first.get("reasoning_effort") == asked.get("reasoning_effort")
+    assert second == {**first, "reasoning_effort": "none"}
+    assert second["max_completion_tokens"] == 8 and "max_tokens" not in second
+    assert g.seen[1]["headers"]["x-api-key"] == TOKEN
+    assert g.markers == [1] and [(c.ok, c.status) for c in g.gate.calls] == [(True, 200)]
+    assert [c.usage["output_tokens"] for c in g.answered] == [2]
+
+
+async def test_after_one_refusal_the_runs_later_tool_calls_go_with_reasoning_off() -> None:
+    """A call without tools was never the problem, so it keeps what the CLI asked for."""
+    async with Gate(OPENAI_CHAT, answers=_openai) as g:
+        for extra in (REASONING_CALL, REASONING_CALL, {"reasoning_effort": "medium"}):
+            assert await g.post(OPENAI_CHAT.call_path, extra=extra) == 200
+    assert [s["body"]["reasoning_effort"] for s in g.seen] == ["medium", "none", "none", "medium"]
+    assert g.markers == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "extra"),
+    [
+        (400, "Unsupported parameter: 'reasoning_effort'.", REASONING_CALL),
+        (400, "the context is too long", REASONING_CALL),
+        (
+            400,
+            "Unsupported value: 'reasoning_effort' does not support 'medium' with this model. "
+            "Supported values are: 'none' and 'low'.",
+            REASONING_CALL,
+        ),
+        (429, REASONING_REFUSED, REASONING_CALL),
+        (400, REASONING_REFUSED, {"reasoning_effort": "medium"}),
+        (400, REASONING_REFUSED, {**REASONING_CALL, "reasoning_effort": "none"}),
+    ],
+    ids=["field_unknown", "another_400", "effort_refused", "not_a_400", "no_tools", "off_already"],
+)
+async def test_any_other_refusal_reaches_the_cli_as_it_came(
+    status: int, message: str, extra: dict[str, Any]
+) -> None:
+    async with Gate(OPENAI_CHAT, answers=lambda _: _refused(message, status)) as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra=extra) == status
+        assert message in g.last_raw
+        assert not g.gate.reasoning_refused
+    assert len(g.seen) == 1 and g.markers == [1]
+
+
+async def test_a_second_refusal_is_relayed_and_not_tried_again() -> None:
+    async with Gate(OPENAI_CHAT, answers=lambda _: _refused(REASONING_REFUSED)) as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra=REASONING_CALL) == 400
+        assert REASONING_REFUSED in g.last_raw
+        assert not g.gate.reasoning_refused, "off was never shown to work"
+    assert len(g.seen) == 2 and g.markers == [1]
+    assert [(c.ok, c.status) for c in g.gate.calls] == [(False, 400)]
+
+
+async def test_a_later_failure_does_not_turn_reasoning_back_on() -> None:
+    """Two calls in flight are both refused and both sent again. One is answered and the other
+    fails for its own reason: what the first one showed still stands."""
+    both, gone = asyncio.Barrier(2), asyncio.Event()
+    resent: list[int] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["reasoning_effort"] == "medium":
+            await both.wait()  # neither is refused until both are in flight
+            return _refused(REASONING_REFUSED)
+        resent.append(1)
+        if len(resent) == 1:
+            return httpx.Response(200, json={"usage": {}})
+        await gone.wait()
+        return _refused("slow down", 429)
+
+    async with Gate(OPENAI_CHAT) as g:
+        await g.gate._http.aclose()
+        g.gate._http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        calls = [
+            asyncio.create_task(g.post(OPENAI_CHAT.call_path, extra=REASONING_CALL))
+            for _ in range(2)
+        ]
+        await asyncio.wait(calls, return_when=asyncio.FIRST_COMPLETED)
+        gone.set()
+        assert sorted(await asyncio.gather(*calls)) == [200, 429]
+        assert g.gate.reasoning_refused
+
+
+async def test_the_older_wording_of_the_refusal_counts_too() -> None:
+    """The kernel's chat adapter met these words on gpt-5.6 models."""
+    older = (
+        "Function tools with reasoning_effort are not supported for this model in "
+        "/v1/chat/completions. Please set reasoning_effort to 'none'."
+    )
+    answers = iter([_refused(older), httpx.Response(200, json={"usage": {}})])
+    async with Gate(OPENAI_CHAT, answers=lambda _: next(answers)) as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra=REASONING_CALL) == 200
+    assert len(g.seen) == 2
+
+
+async def test_a_provider_that_takes_reasoning_beside_tools_keeps_it() -> None:
+    """OpenRouter takes both, so the call is sent once, as the CLI wrote it."""
+    async with Gate(OPENAI_CHAT, provider_kind="openrouter") as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra=REASONING_CALL) == 200
+    assert [s["body"]["reasoning_effort"] for s in g.seen] == ["medium"]
+
+
+async def test_the_messages_protocol_never_sends_the_field() -> None:
+    async with Gate(ANTHROPIC_MESSAGES, answers=lambda _: _refused(REASONING_REFUSED)) as g:
+        assert await g.post(ANTHROPIC_MESSAGES.call_path, extra={"tools": TOOLS}) == 400
+    assert len(g.seen) == 1 and "reasoning_effort" not in g.seen[0]["body"]
