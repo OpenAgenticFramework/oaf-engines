@@ -90,7 +90,9 @@ oaf-engine = "oaf_engines.harness.entry:main"
 # (oaf-kernel#178) and phase 3 wave 0's full M07 conformance suite, the M09 fake's ledger and
 # approval gate, and ``FakeBox`` (oaf-kernel#166).
 oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "d91b176b2ae33de539bfd90cdbcb427d426b8af9" }
-# Now oaf-box main at 6c0d0fc (oaf/assistant 0.21.4): the assistant asks to publish an agent only
+# Now oaf-box main at 98f94fb (oaf/assistant 0.21.5): the assistant's tools refuse a workflow step
+# that can never reach a site (oaf-box#38).
+# Before it, 6c0d0fc (oaf/assistant 0.21.4): the assistant asks to publish an agent only
 # after a test run, and is told the conversation's mode (oaf-box#37, OpenAgenticFramework#68).
 # Before it, 3464643 (v0.11.1): knowledge ingestion names the PDF pages it found no
 # text on in its outcome (oaf-box#36, #32). Before it, 7ba26c2: files.read_text, the text of a run file such as an uploaded PDF, with the PDF
@@ -238,7 +240,7 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # an "unknown outcome, check before retrying" result instead of ending the box, and every exit 70
 # writes its code and reason to the run log first. It pinned kernel 734d221, and the override below
 # put a84cbd4 (oaf-kernel#310, additive on 16c1ddf) in its place.
-oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "6c0d0fc12e53822acd366cd51f79a2095c557d0b" }
+oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "98f94fbf5635465d02c0d799f8a460a072bac983" }
 
 [tool.uv]
 # oaf-box pins oaf-kernel without this package's extras. Two git URLs for one package cannot both
