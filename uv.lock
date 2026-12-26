@@ -9,7 +9,7 @@ resolution-markers = [
 ]
 
 [manifest]
-overrides = [{ name = "oaf-kernel", extras = ["openai", "anthropic", "google-genai"], git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=d91b176b2ae33de539bfd90cdbcb427d426b8af9" }]
+overrides = [{ name = "oaf-kernel", extras = ["openai", "anthropic", "google-genai"], git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=3244a38832af759d0961c7fd4ed7da1a8d85e20c" }]
 
 [[package]]
 name = "alembic"
@@ -1182,7 +1182,7 @@ wheels = [
 [[package]]
 name = "oaf-box"
 version = "0.1.0"
-source = { git = "https://github.com/OpenAgenticFramework/oaf-box.git?rev=98f94fbf5635465d02c0d799f8a460a072bac983#98f94fbf5635465d02c0d799f8a460a072bac983" }
+source = { git = "https://github.com/OpenAgenticFramework/oaf-box.git?rev=7b6fea52c1b502ddef4d0999755569ec1fe8c81c#7b6fea52c1b502ddef4d0999755569ec1fe8c81c" }
 dependencies = [
     { name = "cryptography" },
     { name = "httpx" },
@@ -1216,8 +1216,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
-    { name = "oaf-box", git = "https://github.com/OpenAgenticFramework/oaf-box.git?rev=98f94fbf5635465d02c0d799f8a460a072bac983" },
-    { name = "oaf-kernel", extras = ["openai", "anthropic", "google-genai"], git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=d91b176b2ae33de539bfd90cdbcb427d426b8af9" },
+    { name = "oaf-box", git = "https://github.com/OpenAgenticFramework/oaf-box.git?rev=7b6fea52c1b502ddef4d0999755569ec1fe8c81c" },
+    { name = "oaf-kernel", extras = ["openai", "anthropic", "google-genai"], git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=3244a38832af759d0961c7fd4ed7da1a8d85e20c" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
@@ -1233,7 +1233,7 @@ dev = [
 [[package]]
 name = "oaf-kernel"
 version = "0.10.0"
-source = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=d91b176b2ae33de539bfd90cdbcb427d426b8af9#d91b176b2ae33de539bfd90cdbcb427d426b8af9" }
+source = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=3244a38832af759d0961c7fd4ed7da1a8d85e20c#3244a38832af759d0961c7fd4ed7da1a8d85e20c" }
 dependencies = [
     { name = "alembic" },
     { name = "cel-expr-python" },
