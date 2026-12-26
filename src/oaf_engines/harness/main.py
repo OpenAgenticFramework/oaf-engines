@@ -765,7 +765,7 @@ async def _log_refusal_on_the_run(sink: HarnessEventSink, refused: ApiError) -> 
     means *not established* — never *not stored*. The caller's wording says so.
 
     Nothing escapes: this runs inside ``run_box``'s own ``except``, where a raise would pass every
-    sibling handler and leave the box exiting on an unhandled exception, not on its own status. So the
+    sibling handler and leave the box exiting on an unhandled exception, not its own status. So the
     import, the read of ``sink.stored`` and the write are all inside one ``try`` — the list is
     public and an engine appends to it, which makes reading it as capable of raising as the write.
     """
