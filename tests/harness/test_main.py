@@ -21,6 +21,8 @@ from oaf_kernel.contracts.m07_engines import BoxRoute
 
 from oaf_engines.harness.inputs import HarnessInputSource
 from oaf_engines.harness.main import (
+    EXIT_IOERR,
+    EXIT_NOINPUT,
     EXIT_NOPERM,
     EXIT_OK,
     EXIT_SOFTWARE,
@@ -255,7 +257,7 @@ async def test_a_run_pinned_to_an_engine_this_release_lacks_is_reported_then_exi
     assert payload["code"] == "engine.not_found"
 
 
-async def test_a_relay_that_cannot_be_reached_exits_software(tmp_path: Path) -> None:
+async def test_a_relay_that_cannot_be_reached_exits_ioerr(tmp_path: Path) -> None:
     """A box that cannot report has to exit non-zero: M10 reads the box's death, and a silent
     zero would let a run look finished when nothing of it was ever stored."""
 
@@ -265,7 +267,7 @@ async def test_a_relay_that_cannot_be_reached_exits_software(tmp_path: Path) -> 
     write_box_files(tmp_path, run_spec())
     client, _ = _relay(refuse)
     status = await run_box(run_dir=tmp_path, env={BROKER_TOKEN_ENV: BROKER_TOKEN}, client=client)
-    assert status == EXIT_SOFTWARE
+    assert status == EXIT_IOERR
 
 
 async def test_the_box_reads_its_own_descriptor_whatever_the_environment_says(
@@ -387,9 +389,8 @@ async def test_a_queue_read_the_box_could_not_make_is_put_on_the_run_not_only_in
     assert "reason=no_envelope" in line
     assert "status=404" in line
     assert events[-1]["payload"].keys() == {"line"}, "a log line is prose, never a marker"
-    # The exit status is unchanged: M10 reads a box's death from it, and this change adds the
-    # reason without moving a status any reader already depends on.
-    assert status == EXIT_SOFTWARE
+    # Its own status, which M10 puts on ``run.box.exited`` as ``exit_66`` (oaf-kernel#11).
+    assert status == EXIT_NOINPUT == 66
     err = capsys.readouterr().err
     assert "the run could not be reported: run.inputs_not_read" in err
     assert "on the run" in err, "the box's log must say the reason got out"
@@ -411,7 +412,7 @@ async def test_a_refusal_the_event_path_itself_caused_is_not_reported_through_th
     client, seen = _relay(lambda _: httpx.Response(502, text="<html>bad gateway</html>"))
     status = await run_box(run_dir=tmp_path, env={BROKER_TOKEN_ENV: BROKER_TOKEN}, client=client)
 
-    assert status == EXIT_SOFTWARE
+    assert status == EXIT_IOERR == 74
     assert len(seen) == 1, "a refusal from the event path must not be answered with another event"
     err = capsys.readouterr().err
     assert "the run could not be reported: run.events_not_stored" in err

@@ -69,6 +69,8 @@ from oaf_engines.minimal import MinimalEngine
 from oaf_engines.minimal.engine import ENGINE_ID
 
 __all__ = [
+    "EXIT_IOERR",
+    "EXIT_NOINPUT",
     "EXIT_NOPERM",
     "EXIT_OK",
     "EXIT_SOFTWARE",
@@ -84,10 +86,14 @@ __all__ = [
 EXIT_OK = 0
 #: ``EX_USAGE``: a command line this program does not accept.
 EXIT_USAGE = 64
+#: ``EX_NOINPUT``: the run's inputs could not be read (``run.inputs_not_read``).
+EXIT_NOINPUT = 66
 #: ``EX_UNAVAILABLE``: the box's files never arrived.
 EXIT_UNAVAILABLE = 69
 #: ``EX_SOFTWARE``: the box could not run or could not report.
 EXIT_SOFTWARE = 70
+#: ``EX_IOERR``: an event could not be stored (``run.events_not_stored``).
+EXIT_IOERR = 74
 #: ``EX_TEMPFAIL``: a stale claim. Another box owns this run.
 EXIT_TEMPFAIL = 75
 #: ``EX_NOPERM``: the run token is no longer accepted.
@@ -443,7 +449,7 @@ async def run_box(
         stopped = await _log_refusal_on_the_run(sink, refused)
         if stopped is None:
             _say("the reason is on the run as a log line")
-            return EXIT_SOFTWARE
+            return _refused_status(refused)
         # Which of the three it was, because all three leave the line where it already was and a
         # reader who does get the container should not have to guess between them.
         _say(
@@ -458,7 +464,7 @@ async def run_box(
         if stopped.code == UNAUTHENTICATED:
             print(TOKEN_EXPIRED_MESSAGE, file=sys.stderr)
             return EXIT_NOPERM
-        return EXIT_SOFTWARE
+        return _refused_status(refused)
     except Exception as unexpected:  # noqa: BLE001 - the box's last line; nothing above caught it
         # A label, a frame and a pydantic error type, each text this release wrote, and masked:
         # never the class's own name or the exception's text (``_crash_reason``).
@@ -712,6 +718,19 @@ def _as_line(refused: ApiError) -> str:
     return f"the box could not go on: {code}" + (f" ({', '.join(said)})" if said else "")
 
 
+def _refused_status(refused: ApiError) -> int:
+    """The exit status for a refusal the box could not go on from. The harness's own two have one
+    each: M10 puts it on ``run.box.exited`` as ``exit_<status>``, the only word that still gets out
+    when the event path is what failed, so they can be counted and told apart (oaf-kernel#11)."""
+    from oaf_engines.harness.inputs import INPUTS_NOT_READ
+
+    if refused.code == INPUTS_NOT_READ:
+        return EXIT_NOINPUT
+    if refused.code == EVENTS_NOT_STORED:
+        return EXIT_IOERR
+    return EXIT_SOFTWARE
+
+
 async def _log_refusal_on_the_run(sink: HarnessEventSink, refused: ApiError) -> ApiError | None:
     """Put the box's last line on the run. Answers ``None`` when that was stored, else the
     refusal that stopped it.
@@ -725,9 +744,8 @@ async def _log_refusal_on_the_run(sink: HarnessEventSink, refused: ApiError) -> 
     It goes as ``run.log.appended``: the box's own output, which every engine may send, and whose
     ``line`` is for a person and never read back (``harness.record``). **Not** as
     ``run.engine.failed`` — that payload carries an M07 section 5 ``code`` and the harness's own
-    refusals are not in that table. Giving them one, or a field on M10's ``run.box.exited``, is a
-    contract decision and not this change's to make, so there is still nothing *machine-readable*
-    saying a run ended because its box could not read the queue.
+    refusals are not in that table. The *machine-readable* half is the box's exit status
+    (``_refused_status``), which M10 puts on ``run.box.exited``.
 
     **Where it stays in the container**, each said out loud by the caller and each naming which,
     because a silence that reads like a success is the fault this is fixing:
