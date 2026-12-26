@@ -13,15 +13,17 @@ failed, was stopped or hit a limit has already said so in a ``run.engine.failed`
 status            what it means
 ================  ====================================================================
 0                 the engine reported its own outcome, whatever that outcome was
+66 (NOINPUT)      ``run.inputs_not_read``: the run's inputs could not be read
 69 (UNAVAILABLE)  the runner never delivered: the box's files did not all appear in
                   ``/run/oaf`` before the readiness deadline (``harness.ready``)
+74 (IOERR)        ``run.events_not_stored``: an event could not be stored
 75 (TEMPFAIL)     ``run_operation.stale_fencing``: this box's claim was superseded, so
                   another box owns the run now and this one must stop reporting (C43)
 77 (NOPERM)       ``auth.unauthenticated``: the run token is no longer accepted; prints
                   ``oaf-box: run token expired``
-70 (SOFTWARE)     the box could not run or could not report: no broker token, a spec
-                  that arrived malformed, an engine the run pins that this image does
-                  not have, or an unexpected failure
+70 (SOFTWARE)     the box could not run, for any other reason: no broker token, a spec
+                  that arrived malformed, a refusal with no status of its own, or an
+                  unexpected failure that could not be put on the run
 ================  ====================================================================
 
 Nothing printed here carries a secret: the two tokens are ``SecretStr`` from the moment they are
@@ -90,7 +92,7 @@ EXIT_USAGE = 64
 EXIT_NOINPUT = 66
 #: ``EX_UNAVAILABLE``: the box's files never arrived.
 EXIT_UNAVAILABLE = 69
-#: ``EX_SOFTWARE``: the box could not run or could not report.
+#: ``EX_SOFTWARE``: the box could not run, for a reason with no status of its own.
 EXIT_SOFTWARE = 70
 #: ``EX_IOERR``: an event could not be stored (``run.events_not_stored``).
 EXIT_IOERR = 74
@@ -738,8 +740,7 @@ async def _log_refusal_on_the_run(sink: HarnessEventSink, refused: ApiError) -> 
     Until oaf-engines#35 this sentence existed only on the box's own stderr, inside a container
     that carries no compose project, so no stack teardown reaps it and something else eventually
     does. ``GET /v1/runs/{run_id}/log`` is not a route. So a run that died this way showed
-    ``exit_70`` and nothing else, and ``exit_70`` is the last-resort status for every refusal of
-    the report — one code for causes with nothing to do with each other.
+    ``exit_70`` and nothing else, one code for causes with nothing to do with each other.
 
     It goes as ``run.log.appended``: the box's own output, which every engine may send, and whose
     ``line`` is for a person and never read back (``harness.record``). **Not** as
@@ -764,7 +765,7 @@ async def _log_refusal_on_the_run(sink: HarnessEventSink, refused: ApiError) -> 
     means *not established* — never *not stored*. The caller's wording says so.
 
     Nothing escapes: this runs inside ``run_box``'s own ``except``, where a raise would pass every
-    sibling handler and leave the box exiting on an unhandled exception instead of on 70. So the
+    sibling handler and leave the box exiting on an unhandled exception, not on its own status. So the
     import, the read of ``sink.stored`` and the write are all inside one ``try`` — the list is
     public and an engine appends to it, which makes reading it as capable of raising as the write.
     """
