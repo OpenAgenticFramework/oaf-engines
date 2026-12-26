@@ -17,6 +17,7 @@ import pytest
 from pydantic import SecretStr
 
 from oaf_engines.coding.cli import ENV_PASSED, CliRefused, CliSession
+from oaf_engines.coding.toolset import PLATFORM_TOOLS, SAVE_ARTIFACT
 from oaf_engines.coding.toolset_server import SERVER_NAME, TOOLSET_SERVER_MODULE
 from oaf_engines.engine_a.cli import (
     CLI_COMMAND,
@@ -367,3 +368,26 @@ def test_a_model_name_with_a_slash_in_it_still_names_one_provider(tmp_path: Path
     assert list(config["provider"][PROVIDER_ID]["models"]) == [nested]
     argv = build_argv(model=nested, workspace="/w", resume=False)
     assert argv[argv.index("--model") + 1] == f"{PROVIDER_ID}/{nested}"
+
+
+@pytest.mark.parametrize("own", [None, "Be brief."])
+def test_every_agent_is_told_its_folder_and_how_a_file_is_saved(
+    tmp_path: Path, own: str | None
+) -> None:
+    """Some models write to the root of the disk unless their folder is named, and the run then
+    ends with no file. The note comes after the agent's own instructions, on a repair turn too, and
+    sits outside the ``HOME`` the agent's shell can write to."""
+    prompt: Path | None = None
+    if own is not None:
+        prompt = tmp_path / "system-prompt.txt"
+        prompt.write_text(own, "utf-8")
+    session = _session(tmp_path, system_prompt_file=prompt)
+    for resume in (False, True):
+        env = OpencodeCli().invocation(session, stdin="task", resume=resume).env
+        files = [Path(f) for f in json.loads(env["OPENCODE_CONFIG_CONTENT"])["instructions"]]
+        assert files[:-1] == ([prompt] if prompt else [])
+        assert not files[-1].is_relative_to(session.home)
+        note = files[-1].read_text("utf-8")
+        assert f"Your working folder is {tmp_path / 'work'}." in note
+        assert f"{SERVER_NAME}_{SAVE_ARTIFACT}" in note
+        assert SAVE_ARTIFACT in PLATFORM_TOOLS

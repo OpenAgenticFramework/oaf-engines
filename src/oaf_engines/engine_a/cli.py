@@ -87,6 +87,7 @@ from oaf_engines.coding.cli import (
     launch,
 )
 from oaf_engines.coding.stream import StreamSource
+from oaf_engines.coding.toolset import SAVE_ARTIFACT
 from oaf_engines.coding.toolset_server import SERVER_NAME, TOOLSET_SERVER_MODULE
 from oaf_engines.engine_a.stream_map import StreamMapper
 
@@ -117,6 +118,7 @@ __all__ = [
     "launch",
     "login_state",
     "project_config",
+    "write_run_note",
     "write_tool_servers",
 ]
 
@@ -340,6 +342,22 @@ def write_tool_servers(directory: Path, *, python: str, socket_path: str) -> Pat
     return path
 
 
+def write_run_note(directory: Path, *, workspace: str) -> Path:
+    """What every agent is told after its own instructions: the folder it works in, and how a file
+    reaches the person. This CLI names the folder in its own prompt, and some models still write to
+    the root of the disk, which is refused, and end the run as if the file were there."""
+    path = directory / "run-note.txt"
+    path.write_text(
+        f"Your working folder is {os.path.abspath(workspace)}. Create and change files only inside "
+        "it, and give every file tool a path inside it.\n\n"
+        "Writing a file does not save it for the person you are working for. A file is saved only "
+        f"when you call the {SERVER_NAME}_{SAVE_ARTIFACT} tool on it. Never say a file is saved "
+        "unless that call succeeded.\n",
+        "utf-8",
+    )
+    return path
+
+
 def build_config(session: CliSession, *, tool_servers: Mapping[str, Any]) -> dict[str, Any]:
     """The CLI's whole configuration, as the one document ``OPENCODE_CONFIG_CONTENT`` carries.
 
@@ -463,10 +481,13 @@ class OpencodeCli:
             )
         clear_home_config(session.home)
         servers = json.loads(session.tool_servers.read_text("utf-8"))
+        config = build_config(session, tool_servers=servers)
+        note = write_run_note(session.tool_servers.parent, workspace=session.workspace)
+        config["instructions"] = [*config.get("instructions", []), str(note)]
         return CliInvocation(
             argv=build_argv(model=session.model, workspace=session.workspace, resume=resume),
             env=build_env(
-                config=build_config(session, tool_servers=servers),
+                config=config,
                 home=session.home,
                 box_env=session.box_env,
             ),
