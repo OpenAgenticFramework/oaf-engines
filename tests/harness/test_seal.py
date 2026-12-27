@@ -363,7 +363,8 @@ def test_the_reaper_refuses_arguments_that_are_not_one_process_id(
     assert reaper.main(["12", "13", "14"]) == 70
     assert reaper.main(["twelve"]) == 70
     assert reaper.main(["12", "x"]) == 70
-    assert "process id" in capsys.readouterr().err
+    said = capsys.readouterr().err.splitlines()
+    assert said == ["oaf-engines: the reaper takes the harness's process id"] * 4
 
 
 def test_the_worker_is_not_dumpable_by_the_time_it_reads_anything() -> None:
