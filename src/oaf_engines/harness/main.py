@@ -20,7 +20,7 @@ status            what it means
 75 (TEMPFAIL)     ``run_operation.stale_fencing``: this box's claim was superseded, so
                   another box owns the run now and this one must stop reporting (C43)
 77 (NOPERM)       ``auth.unauthenticated``: the run token is no longer accepted; prints
-                  ``oaf-box: run token expired``
+                  ``oaf-engines: run token expired``
 70 (SOFTWARE)     the box could not run, for any other reason: no broker token, a spec
                   that arrived malformed, a refusal with no status of its own, or an
                   unexpected failure that could not be put on the run
@@ -101,7 +101,7 @@ EXIT_TEMPFAIL = 75
 #: ``EX_NOPERM``: the run token is no longer accepted.
 EXIT_NOPERM = 77
 
-TOKEN_EXPIRED_MESSAGE = "oaf-box: run token expired"
+TOKEN_EXPIRED_MESSAGE = "oaf-engines: run token expired"
 
 
 class _Engines(Mapping[str, type[MinimalEngine]]):
@@ -161,7 +161,7 @@ ENGINE_A_IMAGE = "engine-a"
 
 
 def _say(message: str) -> None:
-    print(f"oaf-box: {message}", file=sys.stderr)
+    print(f"oaf-engines: {message}", file=sys.stderr)
 
 
 def box_descriptors() -> list[EngineDescriptor]:

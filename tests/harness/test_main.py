@@ -139,7 +139,10 @@ async def test_an_expired_run_token_exits_noperm_and_says_so(
     client, _ = _relay(_refusal(401, "auth.unauthenticated"))
     status = await run_box(run_dir=tmp_path, env={BROKER_TOKEN_ENV: BROKER_TOKEN}, client=client)
     assert status == EXIT_NOPERM
-    assert TOKEN_EXPIRED_MESSAGE in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert TOKEN_EXPIRED_MESSAGE in err
+    # The box's other agent (oaf-box) prints the same words under its own name.
+    assert err.splitlines()[-1] == "oaf-engines: run token expired"
 
 
 async def test_a_box_whose_files_never_arrive_exits_unavailable_and_names_them(
@@ -1209,7 +1212,7 @@ async def test_a_crash_reason_names_no_text_the_exception_chose(
     """A class built at run time can be named anything, and a custom pydantic error type is any
     string: both shaped like identifiers here, so a check by shape would let them through. Neither
     reaches the box's stderr or the run; the reason names a label this release wrote."""
-    secret = "sk_live_PLANTEDSECRETVALUE0123456789"
+    secret = "planted_sentinel_PLANTEDSECRETVALUE"
     if shape == "class_name":
         raised: BaseException = type(secret, (ValueError,), {})("x")
         label = "value_error"
@@ -1227,7 +1230,7 @@ async def test_a_crash_reason_names_no_text_the_exception_chose(
     assert events[-1]["type"] == "run.engine.failed"
     assert events[-1]["payload"]["message"].startswith(f"the engine ended unexpectedly: {label} ")
     err = capsys.readouterr().err
-    assert "the engine ended unexpectedly" in err, "the control: the line was written"
+    assert "oaf-engines: the engine ended unexpectedly" in err, "the control: the line was written"
     assert secret not in err
     assert secret not in json.dumps(events)
     assert "PLANTEDSECRET" not in err + json.dumps(events)

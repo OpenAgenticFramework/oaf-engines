@@ -71,7 +71,7 @@ def reap(child: int, release_fd: int | None = None) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) not in (1, 2) or not all(arg.isdigit() for arg in args):
-        print("oaf-box: the reaper takes the harness's process id", file=sys.stderr)
+        print("oaf-engines: the reaper takes the harness's process id", file=sys.stderr)
         return 70
     return reap(int(args[0]), int(args[1]) if len(args) == 2 else None)
 

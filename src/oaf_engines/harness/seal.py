@@ -185,6 +185,6 @@ def supervise(
     except OSError:
         os.kill(pid, 9)
         os.waitpid(pid, 0)
-        print("oaf-box: the box could not start its reaper", file=sys.stderr)
+        print("oaf-engines: the box could not start its reaper", file=sys.stderr)
         os._exit(70)
     raise AssertionError("unreachable")  # pragma: no cover - execve does not return
