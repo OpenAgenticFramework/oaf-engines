@@ -23,7 +23,8 @@ oaf-engine = "oaf_engines.harness.entry:main"
 
 [tool.uv.sources]
 # Pinned by revision, not by tag: a tag can be moved and a box image is built from this pin. This
-# is oaf-kernel main at 3244a38 (oaf-kernel#65): a provider that is slow, down or silent has its own
+# is oaf-kernel main at f36d990 (oaf-kernel#67, #68): a workflow step's box token names its
+# connection. Before it, 3244a38 (oaf-kernel#65): a provider that is slow, down or silent has its own
 # code. Before it, d91b176 (oaf-kernel#62): the code ``engine.page_not_read``, for a run that
 # never read the page it was given (oaf-engines#72).
 # On top of oaf-kernel#63: a box route names the provider kind behind it
@@ -90,8 +91,11 @@ oaf-engine = "oaf_engines.harness.entry:main"
 # library the assistant's workflow exit test runs against (oaf-engines#5), ``run.llm_call.started``
 # (oaf-kernel#178) and phase 3 wave 0's full M07 conformance suite, the M09 fake's ledger and
 # approval gate, and ``FakeBox`` (oaf-kernel#166).
-oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "3244a38832af759d0961c7fd4ed7da1a8d85e20c" }
-# Now oaf-box main at 7b6fea5 (oaf/assistant 0.21.7): the assistant can add and check a webhook
+oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "f36d99096e8fde64e80f7a30b1b8ddc1d3a2c5ad" }
+# Now oaf-box main at f9e2434 (oaf/assistant 0.21.7, unchanged): the workflow box refuses a step
+# whose routes belong to another connection (oaf-box#42), and a fork bomb is told it reached the
+# process limit (oaf-box#43). An engine box runs neither; the release pins one oaf-box everywhere.
+# Before it, 7b6fea5 (oaf/assistant 0.21.7): the assistant can add and check a webhook
 # output step (oaf-box#41) and says when a run failed on the agent's own output schema (oaf-box#40).
 # Before it, 98f94fb (oaf/assistant 0.21.5): the assistant's tools refuse a workflow step
 # that can never reach a site (oaf-box#38).
@@ -243,7 +247,7 @@ oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", r
 # an "unknown outcome, check before retrying" result instead of ending the box, and every exit 70
 # writes its code and reason to the run log first. It pinned kernel 734d221, and the override below
 # put a84cbd4 (oaf-kernel#310, additive on 16c1ddf) in its place.
-oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "7b6fea52c1b502ddef4d0999755569ec1fe8c81c" }
+oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "f9e2434385dc93262b1b2cf30688a4530c4e5075" }
 
 [tool.uv]
 # oaf-box pins oaf-kernel without this package's extras. Two git URLs for one package cannot both
@@ -254,7 +258,7 @@ oaf-box = { git = "https://github.com/OpenAgenticFramework/oaf-box.git", rev = "
 # so the images were right and the file was lying -- which is worse than a mismatch that fails,
 # because nothing surfaced it. `tests/minimal/test_kernel_pin.py` now fails when they disagree.
 override-dependencies = [
-    "oaf-kernel[openai,anthropic,google-genai] @ git+https://github.com/OpenAgenticFramework/oaf-kernel.git@3244a38832af759d0961c7fd4ed7da1a8d85e20c",
+    "oaf-kernel[openai,anthropic,google-genai] @ git+https://github.com/OpenAgenticFramework/oaf-kernel.git@f36d99096e8fde64e80f7a30b1b8ddc1d3a2c5ad",
 ]
 
 [dependency-groups]
