@@ -322,6 +322,15 @@ async def test_the_body_opencode_sends_on_the_responses_api_is_forwarded() -> No
             ]
         },
         {"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "file_1"}]}]},
+        {
+            "input": [
+                {
+                    "role": "user",
+                    "content": [{"type": "input_image", "image_url": "https://x.test/a.png"}],
+                }
+            ]
+        },
+        {"input": [{"content": [{"type": "input_image", "image_url": {"url": "https://x.test"}}]}]},
     ],
     ids=[
         "background",
@@ -340,6 +349,8 @@ async def test_the_body_opencode_sends_on_the_responses_api_is_forwarded() -> No
         "stored_item",
         "file_by_address",
         "stored_file",
+        "image_by_address",
+        "image_by_address_object",
     ],
 )
 async def test_a_responses_call_past_one_visible_step_is_refused(extra: dict[str, Any]) -> None:
@@ -356,6 +367,21 @@ async def test_a_responses_call_that_leaves_store_out_is_refused() -> None:
     async with Gate(OPENAI_RESPONSES) as g:
         assert await g.post("/responses", extra={**body, "store": None}) == 400
     assert g.seen == []
+
+
+async def test_a_tool_whose_parameter_is_called_file_id_is_forwarded() -> None:
+    """Only the conversation is walked: a user's tool server may name a parameter anything."""
+    schema = {"type": "object", "properties": {"file_id": {"type": "string"}}}
+    tools = [{"type": "function", "name": "fetch", "parameters": schema}]
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert await g.post("/responses", extra={**OPENCODE_RESPONSES_CALL, "tools": tools}) == 200
+
+
+async def test_an_inline_image_is_forwarded() -> None:
+    image = {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo="}
+    call = {**OPENCODE_RESPONSES_CALL, "input": [{"role": "user", "content": [image]}]}
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert await g.post("/responses", extra=call) == 200
 
 
 async def test_a_function_tool_choice_is_forwarded() -> None:

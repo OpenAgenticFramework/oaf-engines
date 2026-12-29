@@ -95,10 +95,15 @@ class GateProtocol:
     #: provider runs (web search, code, a remote MCP server) reaches outside the box, which goes
     #: out only through broker routes, and runs model turns of its own inside one step.
     function_tools_only: bool = False
-    #: Item ``type`` values refused anywhere in the body, and keys refused anywhere in it: each
-    #: points the provider at something it stored, or at an address for it to fetch.
+    #: Item ``type`` values and keys refused anywhere under ``nested_fields`` (the conversation, not
+    #: the tool schemas, where a parameter may well be called ``file_id``): each points the provider
+    #: at something it stored, or at an address for it to fetch.
+    nested_fields: tuple[str, ...] = ()
     refused_nested_types: frozenset[str] = frozenset()
     refused_nested_keys: frozenset[str] = frozenset()
+    #: Whether an ``image_url`` anywhere in the body must carry the image itself (a ``data:``
+    #: address) rather than an address for the provider to fetch.
+    inline_images_only: bool = False
 
     @property
     def allowed_paths(self) -> frozenset[str]:
@@ -125,8 +130,13 @@ class GateProtocol:
                 isinstance(choice, Mapping) and choice.get("type") == "function"
             ):
                 return "a model call may choose a function tool only"
-        if self.refused_nested_types or self.refused_nested_keys:
-            found = _nested(body, self.refused_nested_types, self.refused_nested_keys)
+        if self.refused_nested_types or self.refused_nested_keys or self.inline_images_only:
+            found = _nested(
+                [body.get(name) for name in self.nested_fields],
+                self.refused_nested_types,
+                self.refused_nested_keys,
+                inline_images=self.inline_images_only,
+            )
             if found is not None:
                 return f"a model call may not carry {found!r} here"
         return None
@@ -223,9 +233,12 @@ _MISSING = object()
 _MAX_DEPTH = 64
 
 
-def _nested(body: Any, types: frozenset[str], keys: frozenset[str]) -> str | None:
-    """The first refused ``type`` value or key anywhere in ``body``. Past ``_MAX_DEPTH`` levels the
-    body is answered as refused, not walked: a body nested that deep is not a model call."""
+def _nested(
+    body: Any, types: frozenset[str], keys: frozenset[str], *, inline_images: bool = False
+) -> str | None:
+    """The first refused ``type`` value or key anywhere in ``body``, or with ``inline_images`` an
+    ``image_url`` that is not a ``data:`` address. Past ``_MAX_DEPTH`` levels the body is answered
+    as refused, not walked: a body nested that deep is not a model call."""
     stack: list[tuple[Any, int]] = [(body, 0)]
     while stack:
         node, depth = stack.pop()
@@ -237,6 +250,10 @@ def _nested(body: Any, types: frozenset[str], keys: frozenset[str]) -> str | Non
             for key, value in node.items():
                 if key in keys:
                     return str(key)
+                if inline_images and key == "image_url":
+                    url = value.get("url") if isinstance(value, Mapping) else value
+                    if not (isinstance(url, str) and url[:5].lower() == "data:"):
+                        return "image_url"
                 if key == "type" and isinstance(value, str) and value in types:
                     return value
                 stack.append((value, depth + 1))
@@ -330,8 +347,11 @@ OPENAI_RESPONSES = GateProtocol(
     required_fields={"store": False},
     function_tools_only=True,
     # An item OpenAI stored, and a file it holds or would fetch from an address.
+    nested_fields=("input", "instructions"),
     refused_nested_types=frozenset({"item_reference"}),
     refused_nested_keys=frozenset({"file_id", "file_url"}),
+    # An image by address is one more thing the provider fetches from outside the box.
+    inline_images_only=True,
     usage_names=UsageNames(
         input_tokens=("input_tokens",),
         output_tokens=("output_tokens",),
