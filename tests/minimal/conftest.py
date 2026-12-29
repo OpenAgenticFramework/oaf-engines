@@ -79,6 +79,7 @@ class RecordedBuild:
     base_url: str
     credential: SecretStr
     models: tuple[ModelInfo, ...] = ()
+    options: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -99,6 +100,7 @@ class ProviderFactory:
         credential: SecretStr,
         *,
         models: Sequence[ModelInfo] = (),
+        **options: Any,
     ) -> LLMProvider:
         self.builds.append(
             RecordedBuild(
@@ -106,6 +108,7 @@ class ProviderFactory:
                 base_url=base_url,
                 credential=credential,
                 models=tuple(models),
+                options=dict(options),
             )
         )
         if not self.providers:

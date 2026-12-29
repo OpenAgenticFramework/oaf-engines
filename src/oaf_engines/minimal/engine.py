@@ -99,6 +99,7 @@ from oaf_kernel.contracts.m07_engines import (
     ERROR_CODES,
     STARTED_EVENT,
     UNKNOWN_USAGE,
+    BoxRoute,
     EngineDescriptor,
     EngineEvent,
     EngineOutcome,
@@ -277,6 +278,16 @@ ProviderFactory = Callable[..., LLMProvider]
 
 #: Makes the run's checkout before the first turn; raises ``CheckoutFailed``.
 CheckoutStep = Callable[[EngineRunSpec], Awaitable[None]]
+
+
+def _kind_option(route: BoxRoute, protocol: str) -> dict[str, str]:
+    """The route's provider kind, for the one kernel adapter that acts on it: on a route to OpenAI
+    itself, a call chat completions refuses for its tools goes to the Responses API
+    (oaf-engines#87). Said only when the route names one, so a factory that takes no options is
+    called as before."""
+    if protocol == "openai_chat" and route.provider_kind is not None:
+        return {"provider_kind": route.provider_kind}
+    return {}
 
 
 async def _clone(spec: EngineRunSpec) -> None:
@@ -3369,6 +3380,7 @@ class MinimalEngine:
             route.base_url,
             spec.broker_token,
             models=self._catalogue(choice.model_name),
+            **_kind_option(route, route.protocol),
         )
 
     def _provider_for(self, spec: EngineRunSpec) -> tuple[LLMProvider, ProviderProtocol, Any]:
@@ -3403,6 +3415,7 @@ class MinimalEngine:
             # value is unwrapped, the fewer places it can be printed from.
             spec.broker_token,
             models=self._catalogue(model.model_name),
+            **_kind_option(route, protocol),
         )
         return provider, protocol, route
 
