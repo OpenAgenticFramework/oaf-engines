@@ -279,6 +279,76 @@ def test_every_protocol_the_gate_serves_is_keyed_by_its_own_name_and_has_exact_p
         assert protocol.model_field, name
 
 
+# --- the Responses API's own rules ---------------------------------------------------------------
+
+OPENCODE_RESPONSES_CALL: dict[str, Any] = {
+    "input": [{"role": "user", "content": "hi"}],
+    "store": False,
+    "include": ["reasoning.encrypted_content"],
+    "stream": True,
+    "tool_choice": "auto",
+    "prompt_cache_key": "ses_x",
+    "tools": [{"type": "function", "name": "bash", "parameters": {"type": "object"}}],
+}
+
+
+async def test_the_body_opencode_sends_on_the_responses_api_is_forwarded() -> None:
+    """The fields measured from the release image's CLI, 29 Dec 2026 (oaf-engines#87)."""
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert await g.post("/responses", extra=OPENCODE_RESPONSES_CALL) == 200
+    assert len(g.seen) == 1 and g.markers == [1] and g.gate.refused_bodies == []
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"background": True},
+        {"previous_response_id": "resp_1"},
+        {"conversation": "conv_1"},
+        {"prompt": {"id": "pmpt_1"}},
+        {"max_tool_calls": 3},
+        {"store": True},
+        {"store": 0},
+        {"tools": [{"type": "web_search"}]},
+        {"tools": [{"type": "mcp", "server_url": "https://x.test", "require_approval": "never"}]},
+        {"tools": [{"type": "function", "name": "bash"}, {"type": "code_interpreter"}]},
+        {"tools": "web_search"},
+    ],
+    ids=[
+        "background",
+        "previous_response",
+        "conversation",
+        "stored_prompt",
+        "max_tool_calls",
+        "store_true",
+        "store_zero",
+        "web_search",
+        "mcp",
+        "code_beside_a_function",
+        "tools_not_a_list",
+    ],
+)
+async def test_a_responses_call_past_one_visible_step_is_refused(extra: dict[str, Any]) -> None:
+    """A provider-run tool reaches outside the box and runs turns of its own in one step; a
+    background answer is never read; stored state is not the run's to reuse. None is forwarded
+    and none takes a step."""
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert await g.post("/responses", extra={**OPENCODE_RESPONSES_CALL, **extra}) == 400
+    assert g.seen == [] and g.markers == [] and len(g.gate.refused_bodies) == 1
+
+
+async def test_a_responses_call_that_leaves_store_out_is_refused() -> None:
+    body = {k: v for k, v in OPENCODE_RESPONSES_CALL.items() if k != "store"}
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert await g.post("/responses", extra={**body, "store": None}) == 400
+    assert g.seen == []
+
+
+@pytest.mark.parametrize("protocol", [ANTHROPIC_MESSAGES, OPENAI_CHAT], ids=["messages", "chat"])
+def test_the_other_protocols_have_no_rules_of_their_own(protocol: GateProtocol) -> None:
+    assert protocol.refusal({"background": True, "tools": [{"type": "web_search"}]}) is None
+
+
 # --- one answer per step ----------------------------------------------------------------------
 
 

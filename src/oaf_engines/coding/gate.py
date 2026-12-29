@@ -341,6 +341,8 @@ class ModelGate:
         #: Answer counts the CLI asked one call for that were not exactly one (refused, never
         #: forwarded), as the body gave them.
         self.refused_answers: list[Any] = []
+        #: Why a call was refused under its protocol's own rules (``GateProtocol.refusal``).
+        self.refused_bodies: list[str] = []
         self.url = ""
 
     @property
@@ -473,6 +475,11 @@ class ModelGate:
                 "invalid_request_error",
                 "this run is pinned to one model and the call named another",
             )
+            return
+        refused = self._protocol.refusal(parsed) if is_call else None
+        if refused is not None:
+            self.refused_bodies.append(refused)
+            await _answer_error(writer, 400, "invalid_request_error", refused)
             return
         asked = self._protocol.answers_asked(parsed)
         if is_call and not self._answers_allowed(asked):

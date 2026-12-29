@@ -86,11 +86,37 @@ class GateProtocol:
     #: The body field that sets how much the model reasons, and the value that turns it off, or
     #: ``None`` when no provider on this protocol refuses tools beside it (``without_reasoning``).
     reasoning_off: tuple[str, str] | None = None
+    #: Body fields refused outright: each makes the provider do more than answer one call the gate
+    #: can see whole, or keep or reuse state on its side.
+    refused_fields: frozenset[str] = frozenset()
+    #: Body fields that must carry exactly this value.
+    required_fields: Mapping[str, Any] = field(default_factory=dict)
+    #: Whether every tool the body declares must be a function the CLI runs itself. A tool the
+    #: provider runs (web search, code, a remote MCP server) reaches outside the box, which goes
+    #: out only through broker routes, and runs model turns of its own inside one step.
+    function_tools_only: bool = False
 
     @property
     def allowed_paths(self) -> frozenset[str]:
         """Every path the gate forwards, matched exactly."""
         return frozenset({self.call_path, *self.free_paths})
+
+    def refusal(self, body: Mapping[str, Any]) -> str | None:
+        """Why the gate refuses this call body under this protocol's own rules, or ``None``."""
+        for name in sorted(self.refused_fields):
+            if name in body:
+                return f"a model call may not set {name!r} here"
+        for name, value in self.required_fields.items():
+            sent = body.get(name, _MISSING)
+            if type(sent) is not type(value) or sent != value:
+                return f"a model call must set {name!r} to {json.dumps(value)}"
+        if self.function_tools_only:
+            tools = body.get("tools", [])
+            if not isinstance(tools, list) or any(
+                not isinstance(t, Mapping) or t.get("type") != "function" for t in tools
+            ):
+                return "a model call may declare function tools only"
+        return None
 
     def model_of(self, body: Any) -> Any:
         """The model this request names, as the body gives it (any type: the gate compares it with
@@ -260,6 +286,15 @@ OPENAI_RESPONSES = GateProtocol(
     model_field=("model",),
     answers_field=None,
     output_cap_fields=(("max_output_tokens",),),
+    # A background answer is generated after the call ends and fetched by a poll the gate refuses,
+    # so its usage is never read; the others pull in a stored conversation, prompt or response,
+    # and the hosted-tool call limit has nothing to limit once only functions are allowed.
+    refused_fields=frozenset(
+        {"background", "previous_response_id", "conversation", "prompt", "max_tool_calls"}
+    ),
+    # OpenAI keeps a response unless told not to, and a run's prompts are not its to keep.
+    required_fields={"store": False},
+    function_tools_only=True,
     usage_names=UsageNames(
         input_tokens=("input_tokens",),
         output_tokens=("output_tokens",),
