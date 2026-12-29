@@ -635,6 +635,13 @@ REASONING_REFUSED = (
     "Completions. To disable reasoning in Chat, set 'reasoning_effort' to 'none'. For reasoning "
     "across tool turns, check whether /v1/responses supports your model and settings."
 )
+#: gpt-6.2-sol's words for the same refusal, on the hosted site on 29 Dec 2026 (#87): no value to
+#: send instead, and "default" in place of "requested".
+REASONING_REFUSED_DEFAULT = (
+    "On this model, function tools conflict with the default 'reasoning_effort' in Chat "
+    "Completions. For reasoning across tool turns, check whether /v1/responses supports your "
+    "model and settings."
+)
 TOOLS = [{"type": "function", "function": {"name": "bash"}}]
 #: What opencode sends for a ``gpt-5`` model.
 REASONING_CALL = {"tools": TOOLS, "reasoning_effort": "medium"}
@@ -667,6 +674,24 @@ async def test_a_call_refused_for_reasoning_beside_tools_is_sent_again_with_it_o
     assert g.seen[1]["headers"]["x-api-key"] == TOKEN
     assert g.markers == [1] and [(c.ok, c.status) for c in g.gate.calls] == [(True, 200)]
     assert [c.usage["output_tokens"] for c in g.answered] == [2]
+
+
+async def test_the_refusal_without_a_value_to_send_is_retried_too() -> None:
+    """#87: a newer model says tools conflict with its default effort and names no value, and the
+    call is still sent again with reasoning off."""
+
+    def answers(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body.get("tools") and body.get("reasoning_effort") != "none":
+            return _refused(REASONING_REFUSED_DEFAULT)
+        return httpx.Response(200, json={"usage": {"prompt_tokens": 3, "completion_tokens": 2}})
+
+    async with Gate(OPENAI_CHAT, answers=answers, provider_kind="openai") as g:
+        assert await g.post(OPENAI_CHAT.call_path, extra={"tools": TOOLS}) == 200
+    first, second = (s["body"] for s in g.seen)
+    assert "reasoning_effort" not in first
+    assert second == {**first, "reasoning_effort": "none"}
+    assert [(c.ok, c.status) for c in g.gate.calls] == [(True, 200)]
 
 
 async def test_after_one_refusal_the_runs_later_tool_calls_go_with_reasoning_off() -> None:
