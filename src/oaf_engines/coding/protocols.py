@@ -95,6 +95,10 @@ class GateProtocol:
     #: provider runs (web search, code, a remote MCP server) reaches outside the box, which goes
     #: out only through broker routes, and runs model turns of its own inside one step.
     function_tools_only: bool = False
+    #: Item ``type`` values refused anywhere in the body, and keys refused anywhere in it: each
+    #: points the provider at something it stored, or at an address for it to fetch.
+    refused_nested_types: frozenset[str] = frozenset()
+    refused_nested_keys: frozenset[str] = frozenset()
 
     @property
     def allowed_paths(self) -> frozenset[str]:
@@ -116,6 +120,15 @@ class GateProtocol:
                 not isinstance(t, Mapping) or t.get("type") != "function" for t in tools
             ):
                 return "a model call may declare function tools only"
+            choice = body.get("tool_choice", "auto")
+            if choice not in ("auto", "none", "required") and not (
+                isinstance(choice, Mapping) and choice.get("type") == "function"
+            ):
+                return "a model call may choose a function tool only"
+        if self.refused_nested_types or self.refused_nested_keys:
+            found = _nested(body, self.refused_nested_types, self.refused_nested_keys)
+            if found is not None:
+                return f"a model call may not carry {found!r} here"
         return None
 
     def model_of(self, body: Any) -> Any:
@@ -207,6 +220,27 @@ class GateProtocol:
 
 
 _MISSING = object()
+_MAX_DEPTH = 64
+
+
+def _nested(body: Any, types: frozenset[str], keys: frozenset[str]) -> str | None:
+    """The first refused ``type`` value or key anywhere in ``body``. Past ``_MAX_DEPTH`` levels the
+    body is answered as refused, not walked: a body nested that deep is not a model call."""
+    stack: list[tuple[Any, int]] = [(body, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > _MAX_DEPTH:
+            return "a body nested this deep"
+        if isinstance(node, list):
+            stack.extend((item, depth + 1) for item in node)
+        elif isinstance(node, Mapping):
+            for key, value in node.items():
+                if key in keys:
+                    return str(key)
+                if key == "type" and isinstance(value, str) and value in types:
+                    return value
+                stack.append((value, depth + 1))
+    return None
 
 
 def _at(value: Any, path: tuple[str, ...], default: Any = None) -> Any:
@@ -295,6 +329,9 @@ OPENAI_RESPONSES = GateProtocol(
     # OpenAI keeps a response unless told not to, and a run's prompts are not its to keep.
     required_fields={"store": False},
     function_tools_only=True,
+    # An item OpenAI stored, and a file it holds or would fetch from an address.
+    refused_nested_types=frozenset({"item_reference"}),
+    refused_nested_keys=frozenset({"file_id", "file_url"}),
     usage_names=UsageNames(
         input_tokens=("input_tokens",),
         output_tokens=("output_tokens",),

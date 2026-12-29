@@ -33,7 +33,7 @@ from oaf_engines.coding.protocols import (
     OPENAI_RESPONSES,
     GateProtocol,
 )
-from tests.coding.gatekit import OUTPUT_CAP, TOKEN, UPSTREAM, Gate
+from tests.coding.gatekit import CLI_TOKEN, MODEL, OUTPUT_CAP, TOKEN, UPSTREAM, Gate
 
 PROTOCOLS = [ANTHROPIC_MESSAGES, OPENAI_CHAT, OPENAI_RESPONSES]
 #: Each protocol by its path: two of them share M04's route name (``OPENAI_RESPONSES``).
@@ -313,6 +313,15 @@ async def test_the_body_opencode_sends_on_the_responses_api_is_forwarded() -> No
         {"tools": [{"type": "mcp", "server_url": "https://x.test", "require_approval": "never"}]},
         {"tools": [{"type": "function", "name": "bash"}, {"type": "code_interpreter"}]},
         {"tools": "web_search"},
+        {"tools": [], "tool_choice": {"type": "web_search_preview"}},
+        {"tool_choice": "web_search"},
+        {"input": [{"type": "item_reference", "id": "msg_1"}]},
+        {
+            "input": [
+                {"role": "user", "content": [{"type": "input_file", "file_url": "https://x.test"}]}
+            ]
+        },
+        {"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "file_1"}]}]},
     ],
     ids=[
         "background",
@@ -326,6 +335,11 @@ async def test_the_body_opencode_sends_on_the_responses_api_is_forwarded() -> No
         "mcp",
         "code_beside_a_function",
         "tools_not_a_list",
+        "hosted_tool_choice",
+        "unknown_tool_choice",
+        "stored_item",
+        "file_by_address",
+        "stored_file",
     ],
 )
 async def test_a_responses_call_past_one_visible_step_is_refused(extra: dict[str, Any]) -> None:
@@ -342,6 +356,38 @@ async def test_a_responses_call_that_leaves_store_out_is_refused() -> None:
     async with Gate(OPENAI_RESPONSES) as g:
         assert await g.post("/responses", extra={**body, "store": None}) == 400
     assert g.seen == []
+
+
+async def test_a_function_tool_choice_is_forwarded() -> None:
+    choice = {"type": "function", "name": "bash"}
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert (
+            await g.post("/responses", extra={**OPENCODE_RESPONSES_CALL, "tool_choice": choice})
+            == 200
+        )
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
+async def test_a_body_repeating_a_key_is_refused_on_every_protocol(protocol: GateProtocol) -> None:
+    """The gate reads the last of two values and a provider may read the first: a cap, a store
+    flag or a tool list checked on one and sent as the other. Refused before any step."""
+    async with Gate(protocol) as g:
+        port = int(g.gate.url.rsplit(":", 1)[1])
+        cap = protocol.output_cap_fields[0][0]
+        body = (f'{{"model": "{MODEL}", "{cap}": 999999, "{cap}": 8, "messages": []}}').encode()
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(
+            (
+                f"POST {protocol.call_path} HTTP/1.1\r\nHost: x\r\nx-api-key: {CLI_TOKEN}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+            ).encode()
+            + body
+        )
+        await writer.drain()
+        status = (await reader.readline()).split()[1]
+        writer.close()
+    assert status == b"400"
+    assert g.seen == [] and g.markers == []
 
 
 @pytest.mark.parametrize("protocol", [ANTHROPIC_MESSAGES, OPENAI_CHAT], ids=["messages", "chat"])
