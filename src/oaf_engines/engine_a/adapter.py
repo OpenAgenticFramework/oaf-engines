@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from oaf_kernel.contracts.m07_engines import EngineDescriptor
+from oaf_kernel.contracts.m07_engines import ENGINE_SPEC_VERSION, EngineDescriptor
 from oaf_kernel.providers import ProviderProtocol
 
 from oaf_engines.coding.adapter import (
@@ -151,4 +151,6 @@ class EngineA(CodingCliEngine):
             supported_provider_protocols=SUPPORTED_PROTOCOLS,
             needs_workspace=True,
             needs_git_checkout=False,
+            # oaf-orchestrator#52: the spec revision this image reads, which is its kernel's.
+            spec_version=ENGINE_SPEC_VERSION,
         )

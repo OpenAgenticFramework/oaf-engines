@@ -95,6 +95,7 @@ from oaf_kernel.contracts.m05_tools import (
 from oaf_kernel.contracts.m06_agents import AgentVersionRef, LimitName, ModelChoice
 from oaf_kernel.contracts.m07_engines import (
     BROKER_LIMIT_CODES,
+    ENGINE_SPEC_VERSION,
     ERROR_CODES,
     STARTED_EVENT,
     UNKNOWN_USAGE,
@@ -1043,6 +1044,8 @@ class MinimalEngine:
             # only to a run whose agent sets ``git``.
             needs_workspace=True,
             needs_git_checkout=True,
+            # oaf-orchestrator#52: the spec revision this image reads, which is its kernel's.
+            spec_version=ENGINE_SPEC_VERSION,
         )
 
     # --- the Engine protocol --------------------------------------------------------------------

@@ -13,7 +13,8 @@
         "openai_chat"
       ],
       "needs_workspace": false,
-      "needs_git_checkout": false
+      "needs_git_checkout": false,
+      "spec_version": 1
     },
     {
       "engine_id": "minimal",
@@ -28,7 +29,8 @@
         "openai_chat"
       ],
       "needs_workspace": true,
-      "needs_git_checkout": true
+      "needs_git_checkout": true,
+      "spec_version": 1
     },
     {
       "engine_id": "minimal",
@@ -43,7 +45,8 @@
         "openai_chat"
       ],
       "needs_workspace": true,
-      "needs_git_checkout": true
+      "needs_git_checkout": true,
+      "spec_version": 1
     },
     {
       "engine_id": "minimal",
@@ -58,7 +61,8 @@
         "openai_chat"
       ],
       "needs_workspace": true,
-      "needs_git_checkout": true
+      "needs_git_checkout": true,
+      "spec_version": 1
     },
     {
       "engine_id": "minimal",
@@ -73,7 +77,8 @@
         "openai_chat"
       ],
       "needs_workspace": true,
-      "needs_git_checkout": true
+      "needs_git_checkout": true,
+      "spec_version": 1
     },
     {
       "engine_id": "engine_a.opencode",
@@ -86,7 +91,8 @@
         "openai_chat"
       ],
       "needs_workspace": true,
-      "needs_git_checkout": false
+      "needs_git_checkout": false,
+      "spec_version": 1
     }
   ]
 }
