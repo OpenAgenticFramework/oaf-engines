@@ -9,7 +9,7 @@ resolution-markers = [
 ]
 
 [manifest]
-overrides = [{ name = "oaf-kernel", extras = ["openai", "anthropic", "google-genai"], git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=c06cea760f5c0bc77c45f159ac36618106a8d628" }]
+overrides = [{ name = "oaf-kernel", extras = ["openai", "anthropic", "google-genai"], git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=ff746f2762f66eed97c1f060cb337aea46bcc855" }]
 
 [[package]]
 name = "alembic"
@@ -1217,7 +1217,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "oaf-box", git = "https://github.com/OpenAgenticFramework/oaf-box.git?rev=f9e2434385dc93262b1b2cf30688a4530c4e5075" },
-    { name = "oaf-kernel", extras = ["openai", "anthropic", "google-genai"], git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=c06cea760f5c0bc77c45f159ac36618106a8d628" },
+    { name = "oaf-kernel", extras = ["openai", "anthropic", "google-genai"], git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=ff746f2762f66eed97c1f060cb337aea46bcc855" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
@@ -1233,7 +1233,7 @@ dev = [
 [[package]]
 name = "oaf-kernel"
 version = "0.10.0"
-source = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=c06cea760f5c0bc77c45f159ac36618106a8d628#c06cea760f5c0bc77c45f159ac36618106a8d628" }
+source = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=ff746f2762f66eed97c1f060cb337aea46bcc855#ff746f2762f66eed97c1f060cb337aea46bcc855" }
 dependencies = [
     { name = "alembic" },
     { name = "cel-expr-python" },

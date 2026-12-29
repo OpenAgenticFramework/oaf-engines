@@ -30,12 +30,14 @@ from oaf_engines.coding.protocols import (
     ANTHROPIC_MESSAGES,
     GATE_PROTOCOLS,
     OPENAI_CHAT,
+    OPENAI_RESPONSES,
     GateProtocol,
 )
-from tests.coding.gatekit import OUTPUT_CAP, TOKEN, UPSTREAM, Gate
+from tests.coding.gatekit import CLI_TOKEN, MODEL, OUTPUT_CAP, TOKEN, UPSTREAM, Gate
 
-PROTOCOLS = [ANTHROPIC_MESSAGES, OPENAI_CHAT]
-IDS = [p.name for p in PROTOCOLS]
+PROTOCOLS = [ANTHROPIC_MESSAGES, OPENAI_CHAT, OPENAI_RESPONSES]
+#: Each protocol by its path: two of them share M04's route name (``OPENAI_RESPONSES``).
+IDS = [p.call_path.strip("/").replace("/", "_") for p in PROTOCOLS]
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
@@ -134,6 +136,10 @@ async def test_the_brokers_max_spend_refusal_is_seen_on_each_protocol(
     assert len(g.seen) == 1 and g.markers == [1]
 
 
+def _key(protocol: GateProtocol) -> str:
+    return "/responses" if protocol is OPENAI_RESPONSES else protocol.name
+
+
 def _whole(protocol: GateProtocol) -> tuple[bytes, dict[str, Any]]:
     """A whole answer in the protocol's own shape, and the counts it should be read as."""
     bodies: dict[str, dict[str, Any]] = {
@@ -147,8 +153,15 @@ def _whole(protocol: GateProtocol) -> tuple[bytes, dict[str, Any]]:
                 "prompt_tokens_details": {"cached_tokens": 2},
             }
         },
+        "/responses": {
+            "usage": {
+                "input_tokens": 11,
+                "output_tokens": 5,
+                "input_tokens_details": {"cached_tokens": 2},
+            }
+        },
     }
-    return json.dumps(bodies[protocol.name]).encode(), {
+    return json.dumps(bodies[_key(protocol)]).encode(), {
         "input_tokens": 11,
         "output_tokens": 5,
         "cached_tokens": 2,
@@ -179,13 +192,28 @@ def _stream(protocol: GateProtocol) -> tuple[bytes, dict[str, Any]]:
                 },
             },
         ],
+        "/responses": [
+            {"type": "response.created", "response": {"usage": None}},
+            {"type": "response.output_text.delta", "delta": "hi"},
+            {
+                "type": "response.completed",
+                "response": {
+                    "usage": {
+                        "input_tokens": 40,
+                        "output_tokens": 17,
+                        "input_tokens_details": {"cached_tokens": 0},
+                    }
+                },
+            },
+        ],
     }
-    lines = "".join(f"event: x\ndata: {json.dumps(e)}\n\n" for e in events[protocol.name])
+    lines = "".join(f"event: x\ndata: {json.dumps(e)}\n\n" for e in events[_key(protocol)])
     expected: dict[str, dict[str, Any]] = {
         "anthropic_messages": {"input_tokens": 40, "output_tokens": 17, "cached_tokens": None},
         "openai_chat": {"input_tokens": 40, "output_tokens": 17, "cached_tokens": 0},
+        "/responses": {"input_tokens": 40, "output_tokens": 17, "cached_tokens": 0},
     }
-    return (lines + "data: [DONE]\n\n").encode(), expected[protocol.name]
+    return (lines + "data: [DONE]\n\n").encode(), expected[_key(protocol)]
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
@@ -199,6 +227,8 @@ def test_the_counts_of_a_whole_answer_are_read_in_each_protocols_own_names(
     # The other protocol's names are not this protocol's: read with the wrong one, the same body
     # carries no counts at all, which is why each protocol has to be measured.
     for other in (p for p in PROTOCOLS if p is not protocol):
+        if other.usage_names.input_tokens == protocol.usage_names.input_tokens:
+            continue  # Anthropic's and the Responses API's names are the same words
         wrong = UsageReader("application/json", other)
         wrong.feed(body)
         assert wrong.usage() is None, other.name
@@ -249,6 +279,150 @@ def test_every_protocol_the_gate_serves_is_keyed_by_its_own_name_and_has_exact_p
         assert protocol.model_field, name
 
 
+# --- the Responses API's own rules ---------------------------------------------------------------
+
+OPENCODE_RESPONSES_CALL: dict[str, Any] = {
+    "input": [{"role": "user", "content": "hi"}],
+    "store": False,
+    "include": ["reasoning.encrypted_content"],
+    "stream": True,
+    "tool_choice": "auto",
+    "prompt_cache_key": "ses_x",
+    "tools": [{"type": "function", "name": "bash", "parameters": {"type": "object"}}],
+}
+
+
+async def test_the_body_opencode_sends_on_the_responses_api_is_forwarded() -> None:
+    """The fields measured from the release image's CLI, 29 Dec 2026 (oaf-engines#87)."""
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert await g.post("/responses", extra=OPENCODE_RESPONSES_CALL) == 200
+    assert len(g.seen) == 1 and g.markers == [1] and g.gate.refused_bodies == []
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"background": True},
+        {"previous_response_id": "resp_1"},
+        {"conversation": "conv_1"},
+        {"prompt": {"id": "pmpt_1"}},
+        {"max_tool_calls": 3},
+        {"context_management": [{"type": "compaction"}]},
+        {"store": True},
+        {"store": 0},
+        {"tools": [{"type": "web_search"}]},
+        {"tools": [{"type": "mcp", "server_url": "https://x.test", "require_approval": "never"}]},
+        {"tools": [{"type": "function", "name": "bash"}, {"type": "code_interpreter"}]},
+        {"tools": "web_search"},
+        {"tools": [], "tool_choice": {"type": "web_search_preview"}},
+        {"tool_choice": "web_search"},
+        {"input": [{"type": "item_reference", "id": "msg_1"}]},
+        {
+            "input": [
+                {"role": "user", "content": [{"type": "input_file", "file_url": "https://x.test"}]}
+            ]
+        },
+        {"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "file_1"}]}]},
+        {
+            "input": [
+                {
+                    "role": "user",
+                    "content": [{"type": "input_image", "image_url": "https://x.test/a.png"}],
+                }
+            ]
+        },
+        {"input": [{"content": [{"type": "input_image", "image_url": {"url": "https://x.test"}}]}]},
+    ],
+    ids=[
+        "background",
+        "previous_response",
+        "conversation",
+        "stored_prompt",
+        "max_tool_calls",
+        "context_management",
+        "store_true",
+        "store_zero",
+        "web_search",
+        "mcp",
+        "code_beside_a_function",
+        "tools_not_a_list",
+        "hosted_tool_choice",
+        "unknown_tool_choice",
+        "stored_item",
+        "file_by_address",
+        "stored_file",
+        "image_by_address",
+        "image_by_address_object",
+    ],
+)
+async def test_a_responses_call_past_one_visible_step_is_refused(extra: dict[str, Any]) -> None:
+    """A provider-run tool reaches outside the box and runs turns of its own in one step; a
+    background answer is never read; stored state is not the run's to reuse. None is forwarded
+    and none takes a step."""
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert await g.post("/responses", extra={**OPENCODE_RESPONSES_CALL, **extra}) == 400
+    assert g.seen == [] and g.markers == [] and len(g.gate.refused_bodies) == 1
+
+
+async def test_a_responses_call_that_leaves_store_out_is_refused() -> None:
+    body = {k: v for k, v in OPENCODE_RESPONSES_CALL.items() if k != "store"}
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert await g.post("/responses", extra={**body, "store": None}) == 400
+    assert g.seen == []
+
+
+async def test_a_tool_whose_parameter_is_called_file_id_is_forwarded() -> None:
+    """Only the conversation is walked: a user's tool server may name a parameter anything."""
+    schema = {"type": "object", "properties": {"file_id": {"type": "string"}}}
+    tools = [{"type": "function", "name": "fetch", "parameters": schema}]
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert await g.post("/responses", extra={**OPENCODE_RESPONSES_CALL, "tools": tools}) == 200
+
+
+async def test_an_inline_image_is_forwarded() -> None:
+    image = {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo="}
+    call = {**OPENCODE_RESPONSES_CALL, "input": [{"role": "user", "content": [image]}]}
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert await g.post("/responses", extra=call) == 200
+
+
+async def test_a_function_tool_choice_is_forwarded() -> None:
+    choice = {"type": "function", "name": "bash"}
+    async with Gate(OPENAI_RESPONSES) as g:
+        assert (
+            await g.post("/responses", extra={**OPENCODE_RESPONSES_CALL, "tool_choice": choice})
+            == 200
+        )
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
+async def test_a_body_repeating_a_key_is_refused_on_every_protocol(protocol: GateProtocol) -> None:
+    """The gate reads the last of two values and a provider may read the first: a cap, a store
+    flag or a tool list checked on one and sent as the other. Refused before any step."""
+    async with Gate(protocol) as g:
+        port = int(g.gate.url.rsplit(":", 1)[1])
+        cap = protocol.output_cap_fields[0][0]
+        body = (f'{{"model": "{MODEL}", "{cap}": 999999, "{cap}": 8, "messages": []}}').encode()
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(
+            (
+                f"POST {protocol.call_path} HTTP/1.1\r\nHost: x\r\nx-api-key: {CLI_TOKEN}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+            ).encode()
+            + body
+        )
+        await writer.drain()
+        status = (await reader.readline()).split()[1]
+        writer.close()
+    assert status == b"400"
+    assert g.seen == [] and g.markers == []
+
+
+@pytest.mark.parametrize("protocol", [ANTHROPIC_MESSAGES, OPENAI_CHAT], ids=["messages", "chat"])
+def test_the_other_protocols_have_no_rules_of_their_own(protocol: GateProtocol) -> None:
+    assert protocol.refusal({"background": True, "tools": [{"type": "web_search"}]}) is None
+
+
 # --- one answer per step ----------------------------------------------------------------------
 
 
@@ -258,6 +432,7 @@ def test_only_a_protocol_whose_api_has_the_field_names_one() -> None:
     is read from its bodies."""
     assert OPENAI_CHAT.answers_field == ("n",)
     assert ANTHROPIC_MESSAGES.answers_field is None
+    assert OPENAI_RESPONSES.answers_field is None
     assert ANTHROPIC_MESSAGES.answers_asked({"n": 4}) is None
     assert OPENAI_CHAT.answers_asked({"n": 4}) == 4
     assert OPENAI_CHAT.answers_asked({}) is None
@@ -297,6 +472,7 @@ async def test_a_call_asking_for_one_answer_or_naming_none_is_forwarded(
 DECLARED_CAP_FIELDS = {
     "anthropic_messages": {("max_tokens",)},
     "openai_chat": {("max_tokens",), ("max_completion_tokens",)},
+    "/responses": {("max_output_tokens",)},
 }
 
 
@@ -305,11 +481,11 @@ def test_every_protocol_still_declares_the_cap_fields_it_must() -> None:
     ``max_completion_tokens`` from ``OPENAI_CHAT`` deletes the parametrised case that would have
     caught it, so without this the whole suite passes while a caller sending that spelling walks
     past the cap."""
-    assert {p.name: set(p.output_cap_fields) for p in PROTOCOLS} == DECLARED_CAP_FIELDS
+    assert {_key(p): set(p.output_cap_fields) for p in PROTOCOLS} == DECLARED_CAP_FIELDS
 
 
 CAP_FIELDS = [(p, f) for p in PROTOCOLS for f in p.output_cap_fields]
-CAP_IDS = [f"{p.name}:{'.'.join(f)}" for p, f in CAP_FIELDS]
+CAP_IDS = [f"{_key(p)}:{'.'.join(f)}" for p, f in CAP_FIELDS]
 
 
 @pytest.mark.parametrize(("protocol", "field"), CAP_FIELDS, ids=CAP_IDS)
@@ -483,7 +659,8 @@ async def test_an_explicit_null_cap_is_refused_in_its_own_words(protocol: GatePr
     """
     async with Gate(protocol) as g:
         assert await g.post(protocol.call_path) == 200
-        assert await g.post(protocol.call_path, extra={"max_tokens": None}, drop_cap=True) == 400
+        cap = protocol.output_cap_fields[0][0]
+        assert await g.post(protocol.call_path, extra={cap: None}, drop_cap=True) == 400
         assert "named a cap as null" in g.last_message
         assert "asked for more" not in g.last_message
     assert g.gate.refused_output_caps == [None]

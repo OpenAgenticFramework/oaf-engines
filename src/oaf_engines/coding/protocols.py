@@ -41,6 +41,7 @@ __all__ = [
     "ANTHROPIC_MESSAGES",
     "GATE_PROTOCOLS",
     "OPENAI_CHAT",
+    "OPENAI_RESPONSES",
     "GateProtocol",
 ]
 
@@ -85,11 +86,60 @@ class GateProtocol:
     #: The body field that sets how much the model reasons, and the value that turns it off, or
     #: ``None`` when no provider on this protocol refuses tools beside it (``without_reasoning``).
     reasoning_off: tuple[str, str] | None = None
+    #: Body fields refused outright: each makes the provider do more than answer one call the gate
+    #: can see whole, or keep or reuse state on its side.
+    refused_fields: frozenset[str] = frozenset()
+    #: Body fields that must carry exactly this value.
+    required_fields: Mapping[str, Any] = field(default_factory=dict)
+    #: Whether every tool the body declares must be a function the CLI runs itself. A tool the
+    #: provider runs (web search, code, a remote MCP server) reaches outside the box, which goes
+    #: out only through broker routes, and runs model turns of its own inside one step.
+    function_tools_only: bool = False
+    #: Item ``type`` values and keys refused anywhere under ``nested_fields`` (the conversation, not
+    #: the tool schemas, where a parameter may well be called ``file_id``): each points the provider
+    #: at something it stored, or at an address for it to fetch.
+    nested_fields: tuple[str, ...] = ()
+    refused_nested_types: frozenset[str] = frozenset()
+    refused_nested_keys: frozenset[str] = frozenset()
+    #: Whether an ``image_url`` anywhere in the body must carry the image itself (a ``data:``
+    #: address) rather than an address for the provider to fetch.
+    inline_images_only: bool = False
 
     @property
     def allowed_paths(self) -> frozenset[str]:
         """Every path the gate forwards, matched exactly."""
         return frozenset({self.call_path, *self.free_paths})
+
+    def refusal(self, body: Mapping[str, Any]) -> str | None:
+        """Why the gate refuses this call body under this protocol's own rules, or ``None``."""
+        for name in sorted(self.refused_fields):
+            if name in body:
+                return f"a model call may not set {name!r} here"
+        for name, value in self.required_fields.items():
+            sent = body.get(name, _MISSING)
+            if type(sent) is not type(value) or sent != value:
+                return f"a model call must set {name!r} to {json.dumps(value)}"
+        if self.function_tools_only:
+            tools = body.get("tools", [])
+            if not isinstance(tools, list) or any(
+                not isinstance(t, Mapping) or t.get("type") != "function" for t in tools
+            ):
+                return "a model call may declare function tools only"
+            choice = body.get("tool_choice", "auto")
+            if choice not in ("auto", "none", "required") and not (
+                isinstance(choice, Mapping) and choice.get("type") == "function"
+            ):
+                return "a model call may choose a function tool only"
+        if self.refused_nested_types or self.refused_nested_keys or self.inline_images_only:
+            found = _nested(
+                [body.get(name) for name in self.nested_fields],
+                self.refused_nested_types,
+                self.refused_nested_keys,
+                inline_images=self.inline_images_only,
+            )
+            if found is not None:
+                return f"a model call may not carry {found!r} here"
+        return None
 
     def model_of(self, body: Any) -> Any:
         """The model this request names, as the body gives it (any type: the gate compares it with
@@ -180,6 +230,34 @@ class GateProtocol:
 
 
 _MISSING = object()
+_MAX_DEPTH = 64
+
+
+def _nested(
+    body: Any, types: frozenset[str], keys: frozenset[str], *, inline_images: bool = False
+) -> str | None:
+    """The first refused ``type`` value or key anywhere in ``body``, or with ``inline_images`` an
+    ``image_url`` that is not a ``data:`` address. Past ``_MAX_DEPTH`` levels the body is answered
+    as refused, not walked: a body nested that deep is not a model call."""
+    stack: list[tuple[Any, int]] = [(body, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > _MAX_DEPTH:
+            return "a body nested this deep"
+        if isinstance(node, list):
+            stack.extend((item, depth + 1) for item in node)
+        elif isinstance(node, Mapping):
+            for key, value in node.items():
+                if key in keys:
+                    return str(key)
+                if inline_images and key == "image_url":
+                    url = value.get("url") if isinstance(value, Mapping) else value
+                    if not (isinstance(url, str) and url[:5].lower() == "data:"):
+                        return "image_url"
+                if key == "type" and isinstance(value, str) and value in types:
+                    return value
+                stack.append((value, depth + 1))
+    return None
 
 
 def _at(value: Any, path: tuple[str, ...], default: Any = None) -> Any:
@@ -244,7 +322,58 @@ OPENAI_CHAT = GateProtocol(
     answer_usage_at=("usage",),
 )
 
-#: Every protocol the gate can serve, by M04's name for it.
+#: OpenAI's Responses API: ``POST /responses`` on the same ``openai_chat`` route, so M04, the broker
+#: and the route are unchanged and only the path under it differs. The gate serves it in place of
+#: the chat API when the route's provider is OpenAI itself and the CLI can speak it
+#: (``CodingCli.speaks_openai_responses``): OpenAI's newer models take function tools only here
+#: (oaf-engines#87; gpt-6.2-sol refuses them on chat whatever the reasoning effort). It has no
+#: "several answers" parameter and one name for the cap, and takes tools beside reasoning, so
+#: nothing is retried. A streamed answer carries its counts on its closing event.
+OPENAI_RESPONSES = GateProtocol(
+    name="openai_chat",
+    call_path="/responses",
+    free_paths=frozenset(),
+    allowed_query=frozenset(),
+    model_field=("model",),
+    answers_field=None,
+    output_cap_fields=(("max_output_tokens",),),
+    # A background answer is generated after the call ends and fetched by a poll the gate refuses,
+    # so its usage is never read; the others pull in a stored conversation, prompt or response,
+    # and the hosted-tool call limit has nothing to limit once only functions are allowed.
+    refused_fields=frozenset(
+        {
+            "background",
+            "previous_response_id",
+            "conversation",
+            "prompt",
+            "max_tool_calls",
+            "context_management",
+        }
+    ),
+    # OpenAI keeps a response unless told not to, and a run's prompts are not its to keep.
+    required_fields={"store": False},
+    function_tools_only=True,
+    # An item OpenAI stored, and a file it holds or would fetch from an address.
+    nested_fields=("input", "instructions"),
+    refused_nested_types=frozenset({"item_reference"}),
+    refused_nested_keys=frozenset({"file_id", "file_url"}),
+    # An image by address is one more thing the provider fetches from outside the box.
+    inline_images_only=True,
+    usage_names=UsageNames(
+        input_tokens=("input_tokens",),
+        output_tokens=("output_tokens",),
+        cached_tokens=("input_tokens_details", "cached_tokens"),
+    ),
+    stream_usage_at={
+        "response.completed": ("response", "usage"),
+        "response.incomplete": ("response", "usage"),
+        "response.failed": ("response", "usage"),
+    },
+    answer_usage_at=("usage",),
+)
+
+#: Every protocol the gate can serve, by M04's name for it. ``OPENAI_RESPONSES`` is not here: it
+#: shares the chat API's route name, and is chosen over it by provider kind, not by name.
 GATE_PROTOCOLS: Mapping[ProviderProtocol, GateProtocol] = {
     protocol.name: protocol for protocol in (ANTHROPIC_MESSAGES, OPENAI_CHAT)
 }

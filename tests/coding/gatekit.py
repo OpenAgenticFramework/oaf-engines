@@ -88,6 +88,7 @@ class Gate:
                 )
                 return answers(request)
 
+        self.protocol = protocol
         self.gate = ModelGate(
             upstream=UPSTREAM,
             model=MODEL,
@@ -126,9 +127,17 @@ class Gate:
         """
         port = int(self.gate.url.rsplit(":", 1)[1])
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        base: dict[str, Any] = {"model": model, "max_tokens": 8, "messages": []}
+        # The cap under the protocol's own first name for it: ``max_tokens`` on chat and messages,
+        # ``max_output_tokens`` on OpenAI's Responses API, which reads no other.
+        cap = self.protocol.output_cap_fields[0][0]
+        base: dict[str, Any] = {
+            "model": model,
+            cap: 8,
+            "messages": [],
+            **self.protocol.required_fields,
+        }
         if drop_cap:
-            del base["max_tokens"]
+            del base[cap]
         fields = {**base, **(extra or {})}
         body = json.dumps(fields).encode()
         head = (

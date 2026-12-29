@@ -276,6 +276,19 @@ class UsageReader:
         return self._protocol.usage_of(found) if found is not None else None
 
 
+class _RepeatedKey(ValueError):
+    pass
+
+
+def _no_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    seen: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in seen:
+            raise _RepeatedKey(key)
+        seen[key] = value
+    return seen
+
+
 def answer_usage(
     body: bytes, content_type: str, protocol: GateProtocol = ANTHROPIC_MESSAGES
 ) -> dict[str, Any] | None:
@@ -341,6 +354,8 @@ class ModelGate:
         #: Answer counts the CLI asked one call for that were not exactly one (refused, never
         #: forwarded), as the body gave them.
         self.refused_answers: list[Any] = []
+        #: Why a call was refused under its protocol's own rules (``GateProtocol.refusal``).
+        self.refused_bodies: list[str] = []
         self.url = ""
 
     @property
@@ -456,8 +471,13 @@ class ModelGate:
         is_call = path == self._protocol.call_path
         forwarded = path + (f"?{query}" if query else "")
         try:
-            parsed = json.loads(body)
-        except ValueError:
+            parsed = json.loads(body, object_pairs_hook=_no_repeated_keys)
+        except _RepeatedKey:
+            # The gate would check one of the two values and the provider might read the other,
+            # so the checks below would hold for a body that is not the one sent.
+            await _answer_error(writer, 400, "invalid_request_error", "the body repeats a key")
+            return
+        except (ValueError, RecursionError):
             parsed = None
         if not isinstance(parsed, dict):
             # A body that is not a JSON object names no model, which is a different fault from
@@ -473,6 +493,11 @@ class ModelGate:
                 "invalid_request_error",
                 "this run is pinned to one model and the call named another",
             )
+            return
+        refused = self._protocol.refusal(parsed) if is_call else None
+        if refused is not None:
+            self.refused_bodies.append(refused)
+            await _answer_error(writer, 400, "invalid_request_error", refused)
             return
         asked = self._protocol.answers_asked(parsed)
         if is_call and not self._answers_allowed(asked):

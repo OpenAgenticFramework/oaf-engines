@@ -204,13 +204,20 @@ async def test_one_answer_is_forwarded_as_any_other_call(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
-    ("kind", "field"), [("openai", "max_completion_tokens"), ("openrouter", "max_tokens")]
+    ("kind", "path", "field"),
+    [
+        ("openai", "/responses", "max_output_tokens"),
+        ("openrouter", "/chat/completions", "max_tokens"),
+        (None, "/chat/completions", "max_tokens"),
+    ],
 )
-async def test_the_routes_provider_kind_decides_the_cap_field_the_provider_gets(
-    tmp_path: Path, kind: str, field: str
+async def test_the_routes_provider_kind_decides_the_api_and_cap_field_the_provider_gets(
+    tmp_path: Path, kind: str | None, path: str, field: str
 ) -> None:
-    """oaf-engines#74, through the whole engine: the route's ``provider_kind`` reaches the gate.
-    OpenAI's newer models refuse ``max_tokens``; OpenRouter takes it."""
+    """oaf-engines#74 and #87, through the whole engine: the route's ``provider_kind`` reaches the
+    gate. A route to OpenAI itself gets its Responses API, the only one where its newer models
+    take tools; OpenRouter, and a route from an engine spec that names no kind, keep the chat
+    API."""
     seen: list[dict[str, Any]] = []
     spec = engine_a_spec(tmp_path)
     route = spec.routes[0].model_copy(update={"provider_kind": kind})
@@ -218,7 +225,12 @@ async def test_the_routes_provider_kind_decides_the_cap_field_the_provider_gets(
     cli = FakeCli([Model(), Say("four")])
     outcome, _ = await _run(build_engine(cli, seen=seen), spec)
     assert outcome.outcome == "finished" and len(seen) == 1
-    caps = {k for k in seen[0]["body"] if k in ("max_tokens", "max_completion_tokens")}
+    assert seen[0]["url"].endswith(path)
+    caps = {
+        k
+        for k in seen[0]["body"]
+        if k in ("max_tokens", "max_completion_tokens", "max_output_tokens")
+    }
     assert caps == {field}
 
 

@@ -34,7 +34,7 @@ import httpx
 
 from oaf_engines.coding.cli import DEFAULT_OUTPUT_CEILING
 from oaf_engines.coding.toolset_server import ask_engine
-from oaf_engines.engine_a.cli import CliInvocation, CliProcess
+from oaf_engines.engine_a.cli import RESPONSES_PACKAGE, CliInvocation, CliProcess
 from tests.coding.provider import FAIL_FIELD, SPEND_FIELD
 
 #: Where the real CLI posts a model call, under the configured provider's base URL. It is the
@@ -42,6 +42,9 @@ from tests.coding.provider import FAIL_FIELD, SPEND_FIELD
 #: posting a path the run's protocol does not serve -- a real failure mode, since the path the gate
 #: answers on is the run's protocol's and not the CLI's habit.
 CHAT_PATH = "/chat/completions"
+#: Where it posts instead when the configuration names OpenAI's own package, as the real CLI does
+#: (measured on the release image, oaf-engines#87), with the Responses API's body.
+RESPONSES_PATH = "/responses"
 
 # The planted body fields are defined beside the route that reads them, so the fake and the route
 # cannot drift (``tests.coding.provider``).
@@ -113,6 +116,7 @@ def _provider(config: dict[str, Any]) -> dict[str, Any]:
         "base_url": provider["options"]["baseURL"],
         "api_key": provider["options"]["apiKey"],
         "model": model_id,
+        "npm": provider["npm"],
         # What the real CLI puts in each call's ``max_tokens``: the cap the engine wrote into this
         # model's ``limit.output``, and its own ceiling when the agent declared none. Measured
         # against opencode 1.19.6 -- an uncapped agent's three calls each carried 32000 -- and the
@@ -129,12 +133,13 @@ def _socket_path(config: dict[str, Any]) -> str:
 
 class FakeProcess:
     def __init__(
-        self, invocation: CliInvocation, script: Sequence[Step], call_path: str = CHAT_PATH
+        self, invocation: CliInvocation, script: Sequence[Step], call_path: str | None = None
     ) -> None:
         self.invocation = invocation
-        self.call_path = call_path
         self.config = _config(invocation)
         self.provider = _provider(self.config)
+        self.responses = self.provider["npm"] == RESPONSES_PACKAGE
+        self.call_path = call_path or (RESPONSES_PATH if self.responses else CHAT_PATH)
         self.script = tuple(script)
         self._lines: asyncio.Queue[str | None] = asyncio.Queue()
         self._code: int | None = None
@@ -253,13 +258,23 @@ class FakeProcess:
         spend_refused: bool = False,
         answers: int | None = None,
     ) -> int:
-        body: dict[str, Any] = {
-            "model": model or self.provider["model"],
-            "messages": [{"role": "user", "content": "planted"}],
-            "stream": True,
-            "stream_options": {"include_usage": True},
-            "max_tokens": self.provider["max_tokens"],
-        }
+        body: dict[str, Any]
+        if self.responses:
+            body = {
+                "model": model or self.provider["model"],
+                "input": [{"role": "user", "content": "planted"}],
+                "stream": True,
+                "store": False,
+                "max_output_tokens": self.provider["max_tokens"],
+            }
+        else:
+            body = {
+                "model": model or self.provider["model"],
+                "messages": [{"role": "user", "content": "planted"}],
+                "stream": True,
+                "stream_options": {"include_usage": True},
+                "max_tokens": self.provider["max_tokens"],
+            }
         if answers is not None:
             body["n"] = answers
         if fails:
@@ -299,7 +314,7 @@ class FakeCli:
         self,
         script: Sequence[Step],
         repair: Sequence[Step] = (),
-        call_path: str = CHAT_PATH,
+        call_path: str | None = None,
     ) -> None:
         self.script = tuple(script)
         self.repair = tuple(repair)

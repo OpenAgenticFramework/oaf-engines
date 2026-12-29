@@ -101,6 +101,19 @@ async def test_a_run_edits_a_file_calls_a_tool_and_saves_an_artifact(
     assert {s["headers"]["x-api-key"] for s in seen} == {BROKER_TOKEN}
 
 
+async def test_a_tool_on_a_route_to_openai_itself_keeps_the_chat_api(tmp_path: Path) -> None:
+    """oaf-engines#87: only a CLI that can speak OpenAI's Responses API is served it. An ACP tool is
+    configured for the chat API, so on a route to OpenAI its gate still answers there."""
+    seen: list[dict[str, Any]] = []
+    tool = fake_tool(tmp_path, {"steps": [{"model": {}}, {"say": "done"}]}, protocol="openai_chat")
+    spec = acp_spec(tool, _workspace(tmp_path))
+    route = spec.routes[0].model_copy(update={"provider_kind": "openai"})
+    spec = spec.model_copy(update={"routes": (route,)})
+    outcome, _ = await _run(build(tool, seen=seen), spec)
+    assert outcome.outcome == "finished", outcome
+    assert [s["url"] for s in seen] == [f"{BROKER_BASE_URL}/chat/completions"]
+
+
 async def test_the_agents_instructions_reach_the_tool_before_the_task(tmp_path: Path) -> None:
     # ACP has no system prompt, so the agent's own instructions go first in the one prompt the tool
     # gets. Without them a real tool sees only the run's input ("go") and asks what to do.
