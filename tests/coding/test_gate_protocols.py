@@ -30,12 +30,14 @@ from oaf_engines.coding.protocols import (
     ANTHROPIC_MESSAGES,
     GATE_PROTOCOLS,
     OPENAI_CHAT,
+    OPENAI_RESPONSES,
     GateProtocol,
 )
 from tests.coding.gatekit import OUTPUT_CAP, TOKEN, UPSTREAM, Gate
 
-PROTOCOLS = [ANTHROPIC_MESSAGES, OPENAI_CHAT]
-IDS = [p.name for p in PROTOCOLS]
+PROTOCOLS = [ANTHROPIC_MESSAGES, OPENAI_CHAT, OPENAI_RESPONSES]
+#: Each protocol by its path: two of them share M04's route name (``OPENAI_RESPONSES``).
+IDS = [p.call_path.strip("/").replace("/", "_") for p in PROTOCOLS]
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
@@ -134,6 +136,10 @@ async def test_the_brokers_max_spend_refusal_is_seen_on_each_protocol(
     assert len(g.seen) == 1 and g.markers == [1]
 
 
+def _key(protocol: GateProtocol) -> str:
+    return "/responses" if protocol is OPENAI_RESPONSES else protocol.name
+
+
 def _whole(protocol: GateProtocol) -> tuple[bytes, dict[str, Any]]:
     """A whole answer in the protocol's own shape, and the counts it should be read as."""
     bodies: dict[str, dict[str, Any]] = {
@@ -147,8 +153,15 @@ def _whole(protocol: GateProtocol) -> tuple[bytes, dict[str, Any]]:
                 "prompt_tokens_details": {"cached_tokens": 2},
             }
         },
+        "/responses": {
+            "usage": {
+                "input_tokens": 11,
+                "output_tokens": 5,
+                "input_tokens_details": {"cached_tokens": 2},
+            }
+        },
     }
-    return json.dumps(bodies[protocol.name]).encode(), {
+    return json.dumps(bodies[_key(protocol)]).encode(), {
         "input_tokens": 11,
         "output_tokens": 5,
         "cached_tokens": 2,
@@ -179,13 +192,28 @@ def _stream(protocol: GateProtocol) -> tuple[bytes, dict[str, Any]]:
                 },
             },
         ],
+        "/responses": [
+            {"type": "response.created", "response": {"usage": None}},
+            {"type": "response.output_text.delta", "delta": "hi"},
+            {
+                "type": "response.completed",
+                "response": {
+                    "usage": {
+                        "input_tokens": 40,
+                        "output_tokens": 17,
+                        "input_tokens_details": {"cached_tokens": 0},
+                    }
+                },
+            },
+        ],
     }
-    lines = "".join(f"event: x\ndata: {json.dumps(e)}\n\n" for e in events[protocol.name])
+    lines = "".join(f"event: x\ndata: {json.dumps(e)}\n\n" for e in events[_key(protocol)])
     expected: dict[str, dict[str, Any]] = {
         "anthropic_messages": {"input_tokens": 40, "output_tokens": 17, "cached_tokens": None},
         "openai_chat": {"input_tokens": 40, "output_tokens": 17, "cached_tokens": 0},
+        "/responses": {"input_tokens": 40, "output_tokens": 17, "cached_tokens": 0},
     }
-    return (lines + "data: [DONE]\n\n").encode(), expected[protocol.name]
+    return (lines + "data: [DONE]\n\n").encode(), expected[_key(protocol)]
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS, ids=IDS)
@@ -199,6 +227,8 @@ def test_the_counts_of_a_whole_answer_are_read_in_each_protocols_own_names(
     # The other protocol's names are not this protocol's: read with the wrong one, the same body
     # carries no counts at all, which is why each protocol has to be measured.
     for other in (p for p in PROTOCOLS if p is not protocol):
+        if other.usage_names.input_tokens == protocol.usage_names.input_tokens:
+            continue  # Anthropic's and the Responses API's names are the same words
         wrong = UsageReader("application/json", other)
         wrong.feed(body)
         assert wrong.usage() is None, other.name
@@ -258,6 +288,7 @@ def test_only_a_protocol_whose_api_has_the_field_names_one() -> None:
     is read from its bodies."""
     assert OPENAI_CHAT.answers_field == ("n",)
     assert ANTHROPIC_MESSAGES.answers_field is None
+    assert OPENAI_RESPONSES.answers_field is None
     assert ANTHROPIC_MESSAGES.answers_asked({"n": 4}) is None
     assert OPENAI_CHAT.answers_asked({"n": 4}) == 4
     assert OPENAI_CHAT.answers_asked({}) is None
@@ -297,6 +328,7 @@ async def test_a_call_asking_for_one_answer_or_naming_none_is_forwarded(
 DECLARED_CAP_FIELDS = {
     "anthropic_messages": {("max_tokens",)},
     "openai_chat": {("max_tokens",), ("max_completion_tokens",)},
+    "/responses": {("max_output_tokens",)},
 }
 
 
@@ -305,11 +337,11 @@ def test_every_protocol_still_declares_the_cap_fields_it_must() -> None:
     ``max_completion_tokens`` from ``OPENAI_CHAT`` deletes the parametrised case that would have
     caught it, so without this the whole suite passes while a caller sending that spelling walks
     past the cap."""
-    assert {p.name: set(p.output_cap_fields) for p in PROTOCOLS} == DECLARED_CAP_FIELDS
+    assert {_key(p): set(p.output_cap_fields) for p in PROTOCOLS} == DECLARED_CAP_FIELDS
 
 
 CAP_FIELDS = [(p, f) for p in PROTOCOLS for f in p.output_cap_fields]
-CAP_IDS = [f"{p.name}:{'.'.join(f)}" for p, f in CAP_FIELDS]
+CAP_IDS = [f"{_key(p)}:{'.'.join(f)}" for p, f in CAP_FIELDS]
 
 
 @pytest.mark.parametrize(("protocol", "field"), CAP_FIELDS, ids=CAP_IDS)
@@ -483,7 +515,8 @@ async def test_an_explicit_null_cap_is_refused_in_its_own_words(protocol: GatePr
     """
     async with Gate(protocol) as g:
         assert await g.post(protocol.call_path) == 200
-        assert await g.post(protocol.call_path, extra={"max_tokens": None}, drop_cap=True) == 400
+        cap = protocol.output_cap_fields[0][0]
+        assert await g.post(protocol.call_path, extra={cap: None}, drop_cap=True) == 400
         assert "named a cap as null" in g.last_message
         assert "asked for more" not in g.last_message
     assert g.gate.refused_output_caps == [None]

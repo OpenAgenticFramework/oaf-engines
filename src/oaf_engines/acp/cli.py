@@ -134,6 +134,11 @@ class AcpCli:
     def output_ceiling(self) -> int:
         return self.tool.output_ceiling
 
+    @property
+    def speaks_openai_responses(self) -> bool:
+        # Each tool is configured for the chat API only.
+        return False
+
     def tool_server_file(self, directory: Path, *, socket_path: str) -> Path:
         path = directory / SERVERS_FILE
         server = {

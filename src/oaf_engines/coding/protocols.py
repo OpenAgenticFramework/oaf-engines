@@ -41,6 +41,7 @@ __all__ = [
     "ANTHROPIC_MESSAGES",
     "GATE_PROTOCOLS",
     "OPENAI_CHAT",
+    "OPENAI_RESPONSES",
     "GateProtocol",
 ]
 
@@ -244,7 +245,36 @@ OPENAI_CHAT = GateProtocol(
     answer_usage_at=("usage",),
 )
 
-#: Every protocol the gate can serve, by M04's name for it.
+#: OpenAI's Responses API: ``POST /responses`` on the same ``openai_chat`` route, so M04, the broker
+#: and the route are unchanged and only the path under it differs. The gate serves it in place of
+#: the chat API when the route's provider is OpenAI itself and the CLI can speak it
+#: (``CodingCli.speaks_openai_responses``): OpenAI's newer models take function tools only here
+#: (oaf-engines#87; gpt-6.2-sol refuses them on chat whatever the reasoning effort). It has no
+#: "several answers" parameter and one name for the cap, and takes tools beside reasoning, so
+#: nothing is retried. A streamed answer carries its counts on its closing event.
+OPENAI_RESPONSES = GateProtocol(
+    name="openai_chat",
+    call_path="/responses",
+    free_paths=frozenset(),
+    allowed_query=frozenset(),
+    model_field=("model",),
+    answers_field=None,
+    output_cap_fields=(("max_output_tokens",),),
+    usage_names=UsageNames(
+        input_tokens=("input_tokens",),
+        output_tokens=("output_tokens",),
+        cached_tokens=("input_tokens_details", "cached_tokens"),
+    ),
+    stream_usage_at={
+        "response.completed": ("response", "usage"),
+        "response.incomplete": ("response", "usage"),
+        "response.failed": ("response", "usage"),
+    },
+    answer_usage_at=("usage",),
+)
+
+#: Every protocol the gate can serve, by M04's name for it. ``OPENAI_RESPONSES`` is not here: it
+#: shares the chat API's route name, and is chosen over it by provider kind, not by name.
 GATE_PROTOCOLS: Mapping[ProviderProtocol, GateProtocol] = {
     protocol.name: protocol for protocol in (ANTHROPIC_MESSAGES, OPENAI_CHAT)
 }

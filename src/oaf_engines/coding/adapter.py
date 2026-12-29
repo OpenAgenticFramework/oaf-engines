@@ -96,7 +96,12 @@ from pydantic import SecretStr
 
 from oaf_engines.coding.cli import CliInvocation, CliProcess, CliRefused, CliSession, CodingCli
 from oaf_engines.coding.gate import GateCall, ModelGate
-from oaf_engines.coding.protocols import GATE_PROTOCOLS, GateProtocol
+from oaf_engines.coding.protocols import (
+    GATE_PROTOCOLS,
+    OPENAI_CHAT,
+    OPENAI_RESPONSES,
+    GateProtocol,
+)
 from oaf_engines.coding.stream import Init, Log, Result
 from oaf_engines.coding.toolset import (
     ASK_HUMAN,
@@ -350,6 +355,7 @@ class CodingCliEngine(MinimalEngine):
                 session_id=str(uuid.uuid4()),
                 workspace=spec.workspace_path or ".",
                 box_env=self._box_env if self._box_env is not None else os.environ,
+                openai_responses=protocol is OPENAI_RESPONSES,
             )
 
             def invocation(stdin: str, *, resume: bool) -> CliInvocation:
@@ -442,6 +448,13 @@ class CodingCliEngine(MinimalEngine):
                 status=ERROR_CODES["engine.provider_unsupported"],
                 details={"provider": model.provider_id, "protocol": protocol},
             )
+        if (
+            served is OPENAI_CHAT
+            and route.provider_kind == "openai"
+            and self._cli.speaks_openai_responses
+        ):
+            # OpenAI's newer models take tools only on its Responses API (oaf-engines#87).
+            served = OPENAI_RESPONSES
         return route, served
 
     @staticmethod

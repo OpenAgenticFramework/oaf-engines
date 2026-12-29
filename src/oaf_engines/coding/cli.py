@@ -109,6 +109,9 @@ class CliSession:
     workspace: str
     #: The box's own environment, the only source ``ENV_PASSED`` is copied from.
     box_env: Mapping[str, str] = field(repr=False, default_factory=dict)
+    #: The gate serves OpenAI's Responses API (``protocols.OPENAI_RESPONSES``), so the CLI must
+    #: call ``<gate_url>/responses`` rather than the chat API.
+    openai_responses: bool = False
 
 
 class CliProcess(Protocol):
@@ -147,6 +150,12 @@ class CodingCli(Protocol):
         than this -- and refuses a call asking for more than whichever applies. It has to be
         enforced there and not here, because the CLI is in the box with the agent and the gate is
         the only part of this that the agent's shell cannot reach."""
+        ...
+
+    @property
+    def speaks_openai_responses(self) -> bool:
+        """Whether this CLI can call OpenAI's Responses API when ``CliSession.openai_responses``
+        says so. The gate serves it only to a CLI that can; any other gets the chat API."""
         ...
 
     def tool_server_file(self, directory: Path, *, socket_path: str) -> Path:

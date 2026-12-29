@@ -31,7 +31,8 @@ provider is an OpenAI-compatible one whose ``baseURL`` is the engine's step gate
 it for the broker token and forwards the call to the run's provider broker route (``coding.gate``),
 so the broker token is in no environment the CLI or the agent's shell commands can read. The CLI
 posts ``<baseURL>/chat/completions``, which is the ``openai_chat`` protocol the gate serves and the
-only one this engine's descriptor declares.
+only one this engine's descriptor declares; on a route to OpenAI itself it is configured with
+OpenAI's own package and posts ``<baseURL>/responses`` on that same route (``RESPONSES_PACKAGE``).
 
 **Never a login** (design 6.6, repo rule 2). opencode keeps a provider login in
 ``<data>/opencode/auth.json`` under the user's home; the image carries none (``--self-test``
@@ -104,6 +105,7 @@ __all__ = [
     "PROJECT_CONFIG",
     "PROVIDER_ID",
     "PROVIDER_PACKAGE",
+    "RESPONSES_PACKAGE",
     "SESSION_TITLE",
     "TOOL_SERVER_TIMEOUT_MS",
     "CliInvocation",
@@ -143,6 +145,12 @@ PROVIDER_ID = "oaf"
 #: client (``session/runner/model.ts``), so naming it fetches nothing at run time -- which matters
 #: in a box whose only route out is the broker's.
 PROVIDER_PACKAGE = "@ai-sdk/openai-compatible"
+#: The one the configuration names when the gate serves OpenAI's Responses API
+#: (``CliSession.openai_responses``): this package calls ``<baseURL>/responses``, with the cap as
+#: ``max_output_tokens`` and ``store: false``. Bundled in the CLI like the other, so nothing is
+#: fetched: measured 29 Dec 2026 on the release image with no network, its first call reached the
+#: gate (oaf-engines#87).
+RESPONSES_PACKAGE = "@ai-sdk/openai"
 
 #: Where this CLI would say its API key came from, if it said so at all: the provider the engine
 #: configured. **Its JSON stream names no credential source**, so this
@@ -380,7 +388,7 @@ def build_config(session: CliSession, *, tool_servers: Mapping[str, Any]) -> dic
         "small_model": model_ref,
         "provider": {
             PROVIDER_ID: {
-                "npm": PROVIDER_PACKAGE,
+                "npm": RESPONSES_PACKAGE if session.openai_responses else PROVIDER_PACKAGE,
                 "name": "OpenAgenticFramework step gate",
                 "options": {
                     "baseURL": session.gate_url,
@@ -468,6 +476,10 @@ class OpencodeCli:
     @property
     def output_ceiling(self) -> int:
         return CLI_OUTPUT_CEILING
+
+    @property
+    def speaks_openai_responses(self) -> bool:
+        return True
 
     def tool_server_file(self, directory: Path, *, socket_path: str) -> Path:
         return write_tool_servers(directory, python=self._python, socket_path=socket_path)
