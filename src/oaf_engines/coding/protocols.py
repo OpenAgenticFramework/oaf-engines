@@ -137,9 +137,11 @@ class GateProtocol:
         return None if body.get(name) == off else {**body, name: off}
 
     def refuses_reasoning(self, answer: bytes) -> bool:
-        """Whether a ``400`` body is the provider refusing tools beside reasoning. Its message
-        names the tools, the field and the value to send instead. All three are asked for: a
-        refusal of the effort itself also names the field and lists that value among others."""
+        """Whether a ``400`` body is the provider refusing tools beside reasoning: its message names
+        function tools and the field. Each model words the rest its own way ("conflict with",
+        "are not supported"), and only some name the value to send instead: gpt-5.4 said ``'none'``,
+        gpt-6.2-sol says nothing (#87). A refusal of the effort value itself names the field but no
+        tools, so it is not this."""
         if self.reasoning_off is None:
             return False
         try:
@@ -149,7 +151,7 @@ class GateProtocol:
         name, off = self.reasoning_off
         if not isinstance(message, str):
             return False
-        return "function tools" in message.lower() and name in message and f"'{off}'" in message
+        return "function tools" in message.lower() and name in message
 
     def usage_of(self, raw: Any) -> dict[str, Any] | None:
         """``raw`` as M07's ``Usage`` fields, or ``None`` when it carries none."""
