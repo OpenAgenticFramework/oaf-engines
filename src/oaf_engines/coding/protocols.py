@@ -341,7 +341,14 @@ OPENAI_RESPONSES = GateProtocol(
     # so its usage is never read; the others pull in a stored conversation, prompt or response,
     # and the hosted-tool call limit has nothing to limit once only functions are allowed.
     refused_fields=frozenset(
-        {"background", "previous_response_id", "conversation", "prompt", "max_tool_calls"}
+        {
+            "background",
+            "previous_response_id",
+            "conversation",
+            "prompt",
+            "max_tool_calls",
+            "context_management",
+        }
     ),
     # OpenAI keeps a response unless told not to, and a run's prompts are not its to keep.
     required_fields={"store": False},
