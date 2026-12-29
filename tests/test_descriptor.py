@@ -311,3 +311,21 @@ def test_retiring_the_vendor_cli_engine_changed_no_other_engine_that_was_shipped
     # And the default engine is still the minimal one: the coding engine is an id of its own, never
     # a version of an engine something already points at.
     assert __version__ == "0.5.0" and ("minimal", __version__) in shipped
+
+
+def test_every_engine_this_image_ships_reads_the_kernels_spec_revision() -> None:
+    """oaf-orchestrator#52: M9 writes a run's spec at the revision its engine's descriptor names,
+    so a descriptor that says less than the image reads would cost it fields it needs (the route's
+    provider kind), and one that says more would hand an older image fields it refuses. Every
+    entry of this file names this image, which is built on this kernel."""
+    from oaf_kernel.contracts.m07_engines import ENGINE_SPEC_VERSION
+
+    from oaf_engines.acp.settings import installed_tool
+
+    shipped = list(list_engines(descriptor_path()))
+    assert shipped
+    assert {d.spec_version for d in shipped} == {ENGINE_SPEC_VERSION}
+    assert MinimalEngine.default_descriptor().spec_version == ENGINE_SPEC_VERSION
+    tool = installed_tool()
+    if tool is not None:
+        assert tool.descriptor().spec_version == ENGINE_SPEC_VERSION

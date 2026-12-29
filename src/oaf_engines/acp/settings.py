@@ -29,7 +29,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 import yaml
-from oaf_kernel.contracts.m07_engines import EngineDescriptor
+from oaf_kernel.contracts.m07_engines import ENGINE_SPEC_VERSION, EngineDescriptor
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from oaf_engines.coding.cli import DEFAULT_OUTPUT_CEILING, CliSession
@@ -146,6 +146,8 @@ class AcpTool(BaseModel):
             supported_provider_protocols=frozenset({self.protocol}),
             needs_workspace=True,
             needs_git_checkout=False,
+            # oaf-orchestrator#52: the spec revision this image reads, which is its kernel's.
+            spec_version=ENGINE_SPEC_VERSION,
         )
 
     def render(
