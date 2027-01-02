@@ -1641,6 +1641,10 @@ class MinimalEngine:
             added.append(tool_turn)
             if self._stop is not None:
                 return Stopped(reason=self._stop)
+        once = _said_once(response)
+        if once is not None:
+            await self._log(sink, "the model wrote its answer twice; one copy was kept")
+            response = once
         added.append(response.message)
         state.response = response
         if (
@@ -4036,6 +4040,42 @@ def _text_of(response: ChatResponse) -> str:
     model that produced them (ADR 0001 rule 2), and a reasoning block is not an answer.
     """
     return "".join(part.text for part in response.message.parts if part.type == "text").strip()
+
+
+#: The shortest answer that is looked at for a second copy: below it, a repeat ("no, no") is more
+#: likely meant.
+_SHORTEST_REPEATED = 40
+
+
+def _said_once(response: ChatResponse) -> ChatResponse | None:
+    """``response`` with one copy of its text when the text is one answer written twice, or
+    ``None`` when it is not (oaf-engines#90).
+
+    Only an exact copy, with nothing but white space between the two: anything else may be meant.
+    A half that is itself a repeat is not one answer written twice (a line of dashes, a row
+    repeated four times), so that text is kept whole. The parts that are not text stay as they
+    are."""
+    text = _text_of(response)  # stripped, so the white space between two copies is at the middle
+    middle = len(text) // 2
+    half = text[:middle].rstrip()
+    if half != text[middle:].lstrip() or len(half) < _SHORTEST_REPEATED or _repeats(half):
+        return None
+    parts: list[Any] = []
+    kept = False
+    for part in response.message.parts:
+        if part.type != "text":
+            parts.append(part)
+        elif not kept:
+            parts.append(part.model_copy(update={"text": half}))
+            kept = True
+    message = response.message.model_copy(update={"parts": parts})
+    return response.model_copy(update={"message": message})
+
+
+def _repeats(text: str) -> bool:
+    """Whether ``text``, white space aside, is a shorter piece repeated."""
+    bare = "".join(text.split())
+    return (bare + bare).find(bare, 1) < len(bare)
 
 
 def _summed(usages: Sequence[dict[str, Any] | None]) -> dict[str, Any] | None:
